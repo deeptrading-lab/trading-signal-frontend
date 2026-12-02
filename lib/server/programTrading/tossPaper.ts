@@ -4,6 +4,10 @@ import { PAPER_MARKET_SOURCE } from "@/lib/api/toss/paperMarketLimit";
 import { getSymbolName } from "@/lib/api/kis/search";
 import { getTossStockMasters } from "@/lib/api/toss/stockMaster";
 import type { CandidateSnapshot, ProgramCandidate } from "@/lib/types/programTrading/programTrading";
+import { normalizeTrades } from "@/lib/api/toss/trades";
+import type { TossTrade } from "@/lib/api/toss/types";
+import { logPaperMarket } from "./marketBudget";
+import { confirmEntry } from "./entryConfirmation";
 import { isEntryChangeAllowed, RULES } from "./engine";
 
 type RankingRow = {
@@ -38,7 +42,7 @@ export function emptyPaperCandidates(now = Date.now(), status: CandidateSnapshot
   return { status, rows: [], checkedAt: new Date(now).toISOString(), expiresAt: new Date(now + RULES.candidateIntervalMs).toISOString() };
 }
 
-export async function fetchPaperCandidates(signal: AbortSignal): Promise<CandidateSnapshot> {
+export async function fetchPaperCandidates(signal: AbortSignal, baseline?: CandidateSnapshot, held = new Set<string>()): Promise<CandidateSnapshot> {
   const result = await tossGet<{ rankedAt?: string; rankings?: RankingRow[] }>("/api/v1/rankings", {
     type: "MARKET_TRADING_VOLUME", marketCountry: "KR", duration: "realtime", count: RULES.rankingCount,
   }, PAPER_MARKET_SOURCE, signal);
@@ -75,11 +79,38 @@ export async function fetchPaperCandidates(signal: AbortSignal): Promise<Candida
   for (const row of candidates) {
     const master = masters.get(row.ticker);
     if (master?.securityType?.toUpperCase() !== "STOCK") continue;
-    if (!unique.has(row.ticker)) unique.set(row.ticker, {
+    if (!held.has(row.ticker) && !unique.has(row.ticker)) unique.set(row.ticker, {
       ...row, name: master.name?.trim() || master.englishName?.trim() || row.name, rank: unique.size + 1,
     });
   }
-  return { ...snapshot, status: unique.size ? "ready" : "empty", rankedAt: result.rankedAt, rows: [...unique.values()] };
+  const diagnostics = { rankingAgeMs: Date.now() - rankedAt, volumeCandidates: candidates.length, stockCandidates: unique.size };
+  const selected: CandidateSnapshot = { ...snapshot, diagnostics, status: unique.size ? "ready" : "empty", rankedAt: result.rankedAt, rows: [...unique.values()] };
+  if (Date.now() - rankedAt > RULES.entryRankingFreshnessMs) {
+    logPaperMarket("candidate-ranking-stale", diagnostics);
+    return { ...emptyPaperCandidates(Date.now()), diagnostics };
+  }
+  const baselineAt = Date.parse(baseline?.rankedAt ?? "");
+  const age = Date.now() - baselineAt;
+  if (!baseline || !Number.isFinite(baselineAt) || age < RULES.entryLookbackMs || age > RULES.entryBaselineMaxAgeMs) {
+    logPaperMarket("candidate-baseline", diagnostics);
+    return { ...selected, phase: "baseline" };
+  }
+  const previous = new Map(baseline.rows.map(row => [row.ticker, row]));
+  let risingCandidates = 0;
+  const checks = await Promise.allSettled(selected.rows.map(async candidate => {
+    const prior = previous.get(candidate.ticker);
+    if (!prior || candidate.price <= prior.price) return null;
+    risingCandidates++;
+    const raw = await tossGet<TossTrade[]>("/api/v1/trades", { symbol: candidate.ticker, count: RULES.entryTradesCount }, PAPER_MARKET_SOURCE, signal);
+    signal.throwIfAborted();
+    const confirmed = confirmEntry(candidate, prior, baselineAt, normalizeTrades(raw), Date.now());
+    return confirmed && isEntryChangeAllowed(confirmed.changePercent) ? confirmed : null;
+  }));
+  signal.throwIfAborted();
+  const rows = checks.flatMap(check => check.status === "fulfilled" && check.value ? [check.value] : []);
+  const confirmationDiagnostics = { ...diagnostics, risingCandidates, confirmedCandidates: rows.length, tradeFailures: checks.filter(check => check.status === "rejected").length };
+  logPaperMarket("candidate-confirmed", confirmationDiagnostics);
+  return { ...selected, diagnostics: confirmationDiagnostics, phase: "confirmed", rows, status: rows.length ? "ready" : "empty", checkedAt: new Date().toISOString() };
 }
 
 export async function fetchPaperPrices(tickers: string[], signal: AbortSignal): Promise<Map<string, PaperPrice>> {

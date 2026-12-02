@@ -6,11 +6,14 @@ export type Quote = { bid?: number; ask?: number; bidQty?: number; askQty?: numb
 export type Position = { enteredAt?: number; lastFreshAt?: number; bidMark?: number; peakNet?: number; ticker: string; name?: string; quantity: number; entry: number; mark: number };
 export type TradeEvidence = { quote?: Quote; candidate?: ProgramCandidate; candidateCheckedAt: string; rules: Record<string, number>; observedAt: number; entryAt?: number; peakNet?: number };
 export type Trade = { evidence?: TradeEvidence; feeEstimated?: boolean; id: string; minute: number; ticker: string; name?: string; side: "buy" | "sell"; quantity: number; price: number; fee: number; reason: Reason; net: number | null };
-export type TradingState = { assetSyncStatus?: "pending" | "saved" | "error"; assetSyncError?: string; policyVersion?: string; lastStepAt?: number; entryCount?: number; lossStreak?: number; blockedTickers?: string[]; signalTimes?: Record<string, number>; executionMode?: "toss-paper"; startBlockReason?: string; nextCandidateAt?: number; nextPriceAt?: number; lifecycle?: TradingLifecycle; version: 1; candidates: CandidateSnapshot; running: boolean; killed: boolean; tick: number; minute: number; cash: number; initial: number; equity: number; realized: number; positions: Position[]; trades: Trade[]; quotes: Quote[]; cooldown?: Record<string, number>; updatedAt: string; lastError: string | null };
+export type TradingState = { entryBaseline?: CandidateSnapshot; assetSyncStatus?: "pending" | "saved" | "error"; assetSyncError?: string; policyVersion?: string; lastStepAt?: number; entryCount?: number; lossStreak?: number; blockedTickers?: string[]; signalTimes?: Record<string, number>; executionMode?: "toss-paper"; startBlockReason?: string; nextCandidateAt?: number; nextPriceAt?: number; lifecycle?: TradingLifecycle; version: 1; candidates: CandidateSnapshot; running: boolean; killed: boolean; tick: number; minute: number; cash: number; initial: number; equity: number; realized: number; positions: Position[]; trades: Trade[]; quotes: Quote[]; cooldown?: Record<string, number>; updatedAt: string; lastError: string | null };
 
 export type CandidateSource = "volume" | "foreign" | "institution" | "watchlist";
-export type ProgramCandidate = { ticker: string; name: string; price: number; changePercent: number; previousClose: number; sources: CandidateSource[]; volume?: number; rank?: number };
+export type EntryConfirmation = { baselineAt: number; baselinePrice: number; currentAt: number; currentPrice: number; buyVolume: number; sellVolume: number; sampleCount: number; method: "tick-rule"; isApproximation: true };
+export type ProgramCandidate = { entryConfirmation?: EntryConfirmation; ticker: string; name: string; price: number; changePercent: number; previousClose: number; sources: CandidateSource[]; volume?: number; rank?: number };
 export type CandidateSnapshot = {
+  diagnostics?: { rankingAgeMs: number; volumeCandidates: number; stockCandidates: number; risingCandidates?: number; confirmedCandidates?: number; tradeFailures?: number };
+  phase?: "baseline" | "confirmed";
   status: "ready" | "empty" | "unavailable";
   rows: ProgramCandidate[];
   checkedAt: string;

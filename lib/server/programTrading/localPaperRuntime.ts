@@ -212,7 +212,7 @@ async function createRuntime(ownerSub?: string) {
       pending = request;
       const response = checkPrices
         ? readMarket(request, fetchPaperPrices(tickers, request.signal), () => new Map(), budget).then(prices => ({ prices }))
-        : readMarket(request, fetchPaperCandidates(request.signal), emptyPaperCandidates, budget).then(candidates => ({ candidates }));
+        : readMarket(request, fetchPaperCandidates(request.signal, state.entryBaseline, new Set(tickers)), emptyPaperCandidates, budget).then(candidates => ({ candidates }));
 
       void response.then(result => serial(async () => {
         if (pending !== request) return;

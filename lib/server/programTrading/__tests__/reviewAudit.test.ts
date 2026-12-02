@@ -61,3 +61,18 @@ describe("규칙 버전별 종료 감사", () => {
     expect(audit(fixture(10_150, "target", RULES_VERSION, 897)).issues.some(issue => issue.evidence.includes("매수 시각"))).toBe(true);
   });
 });
+
+it("v9의 진입 근거 누락을 지적하고 유효한 추정 근거는 별도 한계와 함께 기록한다", () => {
+  const input = fixture(10_200, "target", "program-v9-rising-buy-pressure", 600, { fee: 0, sellTax: 0 });
+  const buy = input.events[0].trade!;
+  buy.reason = "volume-rank";
+  expect(audit(input).issues.some(issue => issue.evidence.includes("추정 매수세"))).toBe(true);
+  const observedAt = Date.parse(input.events[0].at);
+  buy.evidence = {
+    observedAt, candidateCheckedAt: input.events[0].at, rules: {},
+    candidate: { ticker: "005930", name: "삼성전자", price: 10000, previousClose: 9900, changePercent: 1, sources: ["volume"],
+      entryConfirmation: { baselineAt: observedAt - 60000, baselinePrice: 9990, currentAt: observedAt, currentPrice: 10000, buyVolume: 200, sellVolume: 100, sampleCount: 10, method: "tick-rule", isApproximation: true } },
+  };
+  expect(audit(input).issues).toEqual([]);
+  expect(audit(input).unverified.some(issue => issue.title.includes("틱룰 추정치"))).toBe(true);
+});

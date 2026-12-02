@@ -24,7 +24,7 @@ const date = "2026-11-09";
 const clock = (time: string) => Date.parse(`${date}T${time}+09:00`);
 const candidates = () => ({
   ...emptyPaperCandidates(), status: "ready" as const,
-  rows: [{ ticker: "005930", name: "삼성전자", price: 100_000, rank: 1, volume: 1_000_000, changePercent: 1, previousClose: 99_000, sources: ["volume" as const] }],
+  rows: [{ entryConfirmation: { baselineAt: Date.now() - 60_000, baselinePrice: 99_000, currentAt: Date.now(), currentPrice: 100_000, buyVolume: 200, sellVolume: 100, sampleCount: 10, method: "tick-rule" as const, isApproximation: true as const }, ticker: "005930", name: "삼성전자", price: 100_000, rank: 1, volume: 1_000_000, changePercent: 1, previousClose: 99_000, sources: ["volume" as const] }],
 });
 
 function restorePortfolio(priceTime = "10:05:00", candidateTime = "10:00:00", cash = 1_000_000) {
@@ -118,7 +118,7 @@ it("매수·매도 점검이 겹치면 매도부터 처리하고 공통 호출 �
     vi.mocked(nextPaperMarketRequestAt).mockReturnValue(Date.now() + 60_000);
     return new Map([["005930", { price: 102_000, at: Date.now() }]]);
   });
-  vi.mocked(fetchPaperCandidates).mockImplementation(async () => ({ ...candidates(), rows: [{ ...candidates().rows[0], ticker: "068270", price: 10_000 }] }));
+  vi.mocked(fetchPaperCandidates).mockImplementation(async () => ({ ...candidates(), rows: [{ ...candidates().rows[0], ticker: "068270", price: 10_000, entryConfirmation: { ...candidates().rows[0].entryConfirmation, baselinePrice: 9900, currentPrice: 10_000 } }] }));
   const runtime = await getLocalPaperRuntime();
   await runtime.run("start");
   await vi.advanceTimersByTimeAsync(0);
@@ -311,4 +311,21 @@ it("waits for the common dispatch slot before scanning again after the last posi
   expect(fetchPaperCandidates).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1);
   expect(fetchPaperCandidates).toHaveBeenCalledTimes(2);
+});
+
+it("첫 랭킹은 저장만 하고 1분 뒤 비교 기준을 전달해 확인된 후보만 매수한다", async () => {
+  vi.setSystemTime(clock("09:05:00"));
+  const baseline = { ...candidates(), phase: "baseline" as const, rankedAt: new Date().toISOString() };
+  vi.mocked(fetchPaperCandidates).mockResolvedValueOnce(baseline).mockImplementation(async () => ({ ...candidates(), phase: "confirmed" }));
+  const runtime = await getLocalPaperRuntime();
+  await runtime.run("start");
+  await vi.advanceTimersByTimeAsync(0);
+  expect((await runtime.snapshot()).positions).toEqual([]);
+  expect((await runtime.snapshot()).nextCandidateAt).toBe(clock("09:06:00"));
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(fetchPaperCandidates).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetchPaperCandidates).toHaveBeenLastCalledWith(expect.any(AbortSignal), baseline, new Set());
+  expect((await runtime.snapshot()).positions).toHaveLength(1);
+  expect((await runtime.snapshot()).entryBaseline).toBeUndefined();
 });

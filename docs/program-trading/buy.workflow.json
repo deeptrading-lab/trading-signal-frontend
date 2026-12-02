@@ -5,7 +5,7 @@
     "output": ".archify/program-rules/buy.html",
     "repository": {
       "url": "git@github.com:deeptrading-lab/trading-signal-frontend.git",
-      "revision": "3d5482899d7521d6e541c1b258c993e7e7f872ad",
+      "revision": "d0014257ec84db9ad9b0637a1e74dbbccbafd8bd",
       "link_mode": "local-only"
     },
     "title": "자동매매 · 후보 선정과 가상 매수",
@@ -41,18 +41,26 @@
     },
     {
       "id": "step5",
-      "label": "순위"
+      "label": "최근 상승"
     },
     {
       "id": "step6",
-      "label": "보유 제외"
+      "label": "추정 매수세"
     },
     {
       "id": "step7",
-      "label": "예산"
+      "label": "순위"
     },
     {
       "id": "step8",
+      "label": "보유 제외"
+    },
+    {
+      "id": "step9",
+      "label": "예산"
+    },
+    {
+      "id": "step10",
       "label": "가상 체결"
     }
   ],
@@ -128,8 +136,8 @@
       "type": "security",
       "icon": "decision",
       "label": "09:05부터 후보 조회",
-      "sublabel": "토스 국내 시장 실시간 거래량 상위 100개",
-      "width": 240,
+      "sublabel": "토스 국내 시장 실시간 거래량 상위 100개 · 랭킹 지연 60초 이내",
+      "width": 313.59999999999997,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",
@@ -189,10 +197,26 @@
       "id": "step5",
       "lane": "step5",
       "col": 0,
-      "type": "backend",
-      "icon": "active",
-      "label": "거래량 내림차순 정렬",
-      "sublabel": "중복 제거 · 동률이면 종목코드 순",
+      "type": "security",
+      "icon": "decision",
+      "label": "1분 전 가격보다 현재 가격이 높은가요?",
+      "sublabel": "첫 랭킹은 비교용 저장 · 1분 뒤 재조회 · 기준 허용 60~120초 · 최신 체결 지연 15초 이내",
+      "width": 438.4,
+      "sources": [
+        {
+          "path": "docs/program-trading/rules.template.html",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "id": "step5-alternate",
+      "lane": "step5",
+      "col": 1,
+      "type": "security",
+      "icon": "decision",
+      "label": "하락·동일가·기준가 변경",
+      "sublabel": "제외 · 비교 기준 만료",
       "width": 240,
       "sources": [
         {
@@ -207,6 +231,54 @@
       "col": 0,
       "type": "security",
       "icon": "decision",
+      "label": "최근 체결의 추정 매수량이 매도량보다 큰가요?",
+      "sublabel": "GET /api/v1/trades · 최근 1분 내 최대 50건 · 틱룰 추정 · 방향 분류 10건 이상",
+      "width": 395.2,
+      "sources": [
+        {
+          "path": "docs/program-trading/rules.template.html",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "id": "step6-alternate",
+      "lane": "step6",
+      "col": 1,
+      "type": "security",
+      "icon": "decision",
+      "label": "동률·매도 우위·표본 부족·조회 실패",
+      "sublabel": "제외 · 최신 체결가의 상승률 한도 재검사",
+      "width": 264.5,
+      "sources": [
+        {
+          "path": "docs/program-trading/rules.template.html",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "id": "step7",
+      "lane": "step7",
+      "col": 0,
+      "type": "backend",
+      "icon": "active",
+      "label": "거래량 내림차순 정렬",
+      "sublabel": "중복 제거 · 동률이면 종목코드 순",
+      "width": 240,
+      "sources": [
+        {
+          "path": "docs/program-trading/rules.template.html",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "id": "step8",
+      "lane": "step8",
+      "col": 0,
+      "type": "security",
+      "icon": "decision",
       "label": "기존 보유 종목 제외",
       "sublabel": "보유 종목 추가 매수 금지 · 중복 후보 재검사",
       "width": 240,
@@ -218,8 +290,8 @@
       ]
     },
     {
-      "id": "step6-alternate",
-      "lane": "step6",
+      "id": "step8-alternate",
+      "lane": "step8",
       "col": 1,
       "type": "security",
       "icon": "decision",
@@ -234,14 +306,14 @@
       ]
     },
     {
-      "id": "step7",
-      "lane": "step7",
+      "id": "step9",
+      "lane": "step9",
       "col": 0,
       "type": "backend",
       "icon": "active",
       "label": "남은 현금을 신규 후보 수로 균등 배정",
-      "sublabel": "매도 후 확정 현금 ÷ 신규 후보 수 · 예산 ÷ 랭킹 가격",
-      "width": 275.2,
+      "sublabel": "매도 후 확정 현금 ÷ 신규 후보 수 · 예산 ÷ 확인된 최신 체결가",
+      "width": 318.4,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",
@@ -250,8 +322,8 @@
       ]
     },
     {
-      "id": "step8",
-      "lane": "step8",
+      "id": "step10",
+      "lane": "step10",
       "col": 0,
       "type": "backend",
       "icon": "active",
@@ -317,6 +389,12 @@
     },
     {
       "from": "step5",
+      "to": "step5-alternate",
+      "role": "branch",
+      "variant": "security"
+    },
+    {
+      "from": "step5",
       "to": "step6",
       "fromSide": "bottom",
       "toSide": "top"
@@ -338,6 +416,24 @@
       "to": "step8",
       "fromSide": "bottom",
       "toSide": "top"
+    },
+    {
+      "from": "step8",
+      "to": "step8-alternate",
+      "role": "branch",
+      "variant": "security"
+    },
+    {
+      "from": "step8",
+      "to": "step9",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "step9",
+      "to": "step10",
+      "fromSide": "bottom",
+      "toSide": "top"
     }
   ],
   "mainPath": [
@@ -348,6 +444,8 @@
     "step5",
     "step6",
     "step7",
-    "step8"
+    "step8",
+    "step9",
+    "step10"
   ]
 }

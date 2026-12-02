@@ -5,7 +5,7 @@ import { buyCandidates, closeSession, initialState, observePrices, startSession 
 const now = Date.parse("2026-11-09T09:05:00+09:00");
 const at = new Date(now).toISOString();
 function ranked(ticker: string, price: number, rank: number): ProgramCandidate {
-  return { ticker, name: ticker, price, rank, volume: 2_000_000, changePercent: 2, previousClose: 1, sources: ["volume"] };
+  return { entryConfirmation: { baselineAt: now - 60_000, baselinePrice: price * .99, currentAt: now, currentPrice: price, buyVolume: 200, sellVolume: 100, sampleCount: 10, method: "tick-rule", isApproximation: true }, ticker, name: ticker, price, rank, volume: 2_000_000, changePercent: 2, previousClose: 1, sources: ["volume"] };
 }
 function opened(rows: ProgramCandidate[], cash = 10_000_000) {
   const state = { ...initialState(now), cash, equity: cash, minute: 545 };
@@ -45,7 +45,7 @@ it("3종목 보유 중 남은 100만 원을 신규 두 후보에만 균등 배�
   buyCandidates(state, { ...state.candidates, rows: [
     ranked("005930", 1_000_000, 1), ranked("068270", 100_000, 2),
     ranked("051910", 100_000, 3), ranked("068270", 100_000, 4),
-  ] }, now + 60_000);
+  ] }, now + 5_000);
   expect(state.positions.slice(0, 3)).toEqual(held);
   expect(state.positions.slice(3).map(({ ticker, quantity }) => [ticker, quantity])).toEqual([["068270", 5], ["051910", 5]]);
   expect(state.cash).toBe(0);
@@ -126,7 +126,7 @@ it("closes with a fresh price when available and marks the remaining settlement 
   expect(state.lifecycle).toMatchObject({ stopCause: "close", status: "completed", forcedAt: new Date(at).toISOString() });
 });
 
-it.each(["program-v6-volume-basket", "program-v7-afternoon-close"])("%s 보유분을 종료할 때 기존 비용 0 정책을 유지한다", policyVersion => {
+it.each(["program-v6-volume-basket", "program-v7-afternoon-close", "program-v8-cash-reinvestment"])("%s 보유분을 종료할 때 기존 비용 0 정책을 유지한다", policyVersion => {
   const state = opened([ranked("005930", 100, 1)], 10_000);
   state.policyVersion = policyVersion;
   closeSession(state, new Map([["005930", { price: 101, at: now }]]), "manual", now);

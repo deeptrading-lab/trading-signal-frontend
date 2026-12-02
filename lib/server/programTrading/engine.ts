@@ -1,12 +1,14 @@
 import type { CandidateSnapshot, Position, Reason, TradingState } from "@/lib/types/programTrading/programTrading";
 import type { PaperPrice } from "./tossPaper";
+import { ENTRY_RULES, isEntryConfirmed } from "./entryConfirmation";
 import { DEFAULT_PROGRAM_ASSETS } from "@/lib/validation/programTrading/assets";
 
-export const RULES_VERSION = "program-v8-cash-reinvestment";
+export const RULES_VERSION = "program-v9-rising-buy-pressure";
 export function isVolumeBasketPolicy(version: string | undefined) {
-  return version === RULES_VERSION || version === "program-v7-afternoon-close" || version === "program-v6-volume-basket";
+  return version === RULES_VERSION || version === "program-v8-cash-reinvestment" || version === "program-v7-afternoon-close" || version === "program-v6-volume-basket";
 }
 export const RULES = {
+  ...ENTRY_RULES,
   entryStart: 9 * 60,
   candidateStart: 9 * 60 + 5,
   profitCloseMinute: 15 * 60,
@@ -54,9 +56,16 @@ export function isEntryChangeAllowed(changePercent: number) {
 export function buyCandidates(state: TradingState, snapshot: CandidateSnapshot, now: number) {
   if (!state.running || state.lifecycle?.status !== "running"
     || state.minute < RULES.candidateStart || state.minute >= RULES.profitCloseMinute) return;
+  if (snapshot.phase === "baseline" && snapshot.status === "ready" && snapshot.rows.length) {
+    state.entryBaseline = snapshot;
+    state.candidates = snapshot;
+    state.nextCandidateAt = now + RULES.entryLookbackMs;
+    return;
+  }
+  delete state.entryBaseline;
   const excluded = new Set(state.positions.map(position => position.ticker));
-  const rows = snapshot.rows.filter(candidate => {
-    if (excluded.has(candidate.ticker) || !isEntryChangeAllowed(candidate.changePercent)) return false;
+  const rows = (snapshot.status === "ready" ? snapshot.rows : []).filter(candidate => {
+    if (excluded.has(candidate.ticker) || !isEntryChangeAllowed(candidate.changePercent) || !isEntryConfirmed(candidate, now)) return false;
     excluded.add(candidate.ticker);
     return true;
   });
@@ -70,7 +79,7 @@ export function buyCandidates(state: TradingState, snapshot: CandidateSnapshot, 
     const quantity = Math.floor(budget / price);
     if (quantity < 1) continue;
     state.cash -= quantity * price;
-    state.positions.push({ ticker, name, quantity, entry: price, mark: price, enteredAt: now, lastFreshAt: Date.parse(snapshot.rankedAt ?? snapshot.checkedAt) });
+    state.positions.push({ ticker, name, quantity, entry: price, mark: price, enteredAt: now, lastFreshAt: candidate.entryConfirmation!.currentAt });
     state.trades.push({
       id: `${++state.tick}-${ticker}-buy`, ticker, name, side: "buy", minute: state.minute,
       quantity, price, fee: 0, net: null, reason: "volume-rank",

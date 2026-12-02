@@ -113,3 +113,53 @@ it("uses the KST session and identifies weekends independent of machine timezone
     weekend: false, minute: 545, openAt: Date.parse("2026-11-09T00:00:00Z"), closeAt: Date.parse("2026-11-09T06:30:00Z"),
   });
 });
+
+it("1분 뒤 같은 종목의 상승과 체결 매수 우위를 확인하고 실패한 종목은 제외한다", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(liveTime));
+  vi.mocked(tossGet).mockResolvedValue({ rankedAt: liveTime, rankings: [row("005930", 2_000_000, "0.01"), row("000660", 2_000_000, "0.01")] });
+  const baseline = await fetchPaperCandidates(signal);
+  expect(baseline.phase).toBe("baseline");
+  const later = "2026-11-09T09:06:00+09:00";
+  vi.setSystemTime(new Date(later));
+  vi.mocked(tossGet).mockImplementation(async (path, params) => {
+    if (path === "/api/v1/rankings") return { rankedAt: later, rankings: [row("005930", 2_000_000, "0.02", "10100"), row("000660", 2_000_000, "0.02", "10100")] };
+    // 한 종목의 체결 조회 실패로 다른 유효 후보까지 폐기하지 않는다.
+    if (params?.symbol === "000660") throw new Error("unavailable");
+    return Array.from({ length: 12 }, (_, i) => ({ price: String(10090 + i), volume: "100", timestamp: new Date(Date.now() - (12 - i) * 1000).toISOString() }));
+  });
+  const result = await fetchPaperCandidates(signal, baseline);
+  expect(result).toMatchObject({ phase: "confirmed", status: "ready" });
+  expect(result.rows).toHaveLength(1);
+  expect(result.rows[0]).toMatchObject({ ticker: "005930", price: 10101, entryConfirmation: { baselinePrice: 10000, sampleCount: 11, isApproximation: true } });
+});
+
+it("비교 기준이 오래되면 새 기준으로 교체하고 보유 종목은 조회에서 제외한다", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(liveTime));
+  vi.mocked(tossGet).mockResolvedValue({ rankedAt: liveTime, rankings: [row("005930", 2_000_000, "0.01"), row("000660", 2_000_000, "0.01")] });
+  const baseline = await fetchPaperCandidates(signal);
+  vi.setSystemTime(new Date("2026-11-09T09:08:00+09:00"));
+  vi.mocked(tossGet).mockResolvedValue({ rankedAt: new Date().toISOString(), rankings: [row("005930", 2_000_000, "0.01"), row("000660", 2_000_000, "0.01")] });
+  const result = await fetchPaperCandidates(signal, baseline, new Set(["005930"]));
+  expect(result.phase).toBe("baseline");
+  expect(result.rows.map(row => row.ticker)).toEqual(["000660"]);
+  expect(tossGet).toHaveBeenCalledTimes(2);
+});
+
+it("랭킹 갱신 지연 30초를 허용하고 실제 API가 지원하는 체결 50건을 요청한다", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(liveTime));
+  const olderRank = new Date(Date.now() - 30_000).toISOString();
+  vi.mocked(tossGet).mockResolvedValue({ rankedAt: olderRank, rankings: [row("005930", 2_000_000, "0.01")] });
+  const baseline = await fetchPaperCandidates(signal);
+  expect(baseline).toMatchObject({ phase: "baseline", status: "ready", diagnostics: { rankingAgeMs: 30_000, stockCandidates: 1 } });
+  vi.setSystemTime(new Date("2026-11-09T09:06:00+09:00"));
+  vi.mocked(tossGet).mockImplementation(async path => {
+    if (path === "/api/v1/rankings") return { rankedAt: new Date(Date.now() - 30_000).toISOString(), rankings: [row("005930", 2_000_000, "0.02", "10100")] };
+    return Array.from({ length: 12 }, (_, i) => ({ price: String(10090 + i), volume: "100", timestamp: new Date(Date.now() - 1000).toISOString() })).reverse();
+  });
+  const result = await fetchPaperCandidates(signal, baseline);
+  expect(tossGet).toHaveBeenCalledWith("/api/v1/trades", { symbol: "005930", count: 50 }, "program-paper", signal);
+  expect(result).toMatchObject({ status: "ready", phase: "confirmed", diagnostics: { risingCandidates: 1, confirmedCandidates: 1, tradeFailures: 0 } });
+});

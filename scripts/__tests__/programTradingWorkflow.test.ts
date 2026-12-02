@@ -19,7 +19,7 @@ describe("거래량 기준 자동매매 도식", () => {
 
   it("후보 미충족 경로가 가상 체결에 이어지지 않는다", () => {
     const diagram = make("buy");
-    for (const id of ["step1", "step2", "step3", "step4", "step6"]) {
+    for (const id of ["step1", "step2", "step3", "step4", "step5", "step6", "step8"]) {
       expect(diagram.edges).toContainEqual(expect.objectContaining({ from: id, to: `${id}-alternate`, role: "branch" }));
       expect(diagram.edges.find(edge => edge.from === `${id}-alternate`)).toBeUndefined();
     }
