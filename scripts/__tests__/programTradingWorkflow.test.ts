@@ -19,19 +19,19 @@ describe("거래량 기준 자동매매 도식", () => {
 
   it("후보 미충족 경로가 가상 체결에 이어지지 않는다", () => {
     const diagram = make("buy");
-    for (const id of ["step1", "step2", "step3", "step4", "step5", "step6", "step8"]) {
+    for (const id of ["step1", "step2", "step3", "step4", "step5", "step6", "step7", "step9"]) {
       expect(diagram.edges).toContainEqual(expect.objectContaining({ from: id, to: `${id}-alternate`, role: "branch" }));
       expect(diagram.edges.find(edge => edge.from === `${id}-alternate`)).toBeUndefined();
     }
     expect(diagram.nodes.at(-1)?.label).toBe("정수 주를 순위대로 가상 체결");
   });
 
-  it("보유가 모두 해소된 다음 세션 손익을 판단한다", () => {
+  it("평가 손실 한도를 먼저 확인하고 보유 해소 후 현금 한도를 판단한다", () => {
     const diagram = make("sell");
-    expect(diagram.edges).toContainEqual(expect.objectContaining({ from: "step4", to: "step5" }));
-    expect(diagram.nodes.find(node => node.id === "step5-alternate")?.label).toContain("보유 중");
-    expect(diagram.nodes.find(node => node.id === "step5-alternate")?.sublabel).toContain("별도 후보 조회");
-    expect(diagram.nodes.find(node => node.id === "step6-alternate")?.label).toBe("세션 한도 미도달");
+    expect(diagram.edges).toContainEqual(expect.objectContaining({ from: "step5", to: "step6" }));
+    expect(diagram.nodes.find(node => node.id === "step6-alternate")?.label).toContain("보유 중");
+    expect(diagram.nodes.find(node => node.id === "step6-alternate")?.sublabel).toContain("별도 후보 조회");
+    expect(diagram.nodes.find(node => node.id === "step7-alternate")?.label).toBe("세션 한도 미도달");
   });
 
   it("최종 조회 실패도 마지막 가격으로 가상 청산과 원장 기록에 이어진다", () => {

@@ -48,7 +48,7 @@ async function main() {
   }
 
   const sources = [
-    "lib/server/programTrading/engine.ts", "lib/server/programTrading/localPaperRuntime.ts",
+    "lib/server/programTrading/engine.ts", "lib/server/programTrading/comparison.ts", "lib/server/programTrading/localPaperRuntime.ts",
     "lib/server/programTrading/entryConfirmation.ts", "lib/server/programTrading/tossPaper.ts", "lib/server/programTrading/journal.ts",
     "lib/server/programTrading/assetsStore.ts", "lib/server/programTrading/accountIdentity.ts",
     "lib/auth/programBrowser.ts", "lib/auth/programBrowserResponse.ts",

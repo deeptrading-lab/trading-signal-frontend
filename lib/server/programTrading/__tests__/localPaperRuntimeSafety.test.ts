@@ -23,7 +23,7 @@ vi.mock("@/lib/api/toss/paperMarketLimit", () => ({
 const date = "2026-11-09";
 const clock = (time: string) => Date.parse(`${date}T${time}+09:00`);
 const candidates = () => ({
-  ...emptyPaperCandidates(), status: "ready" as const,
+  ...emptyPaperCandidates(), breadth: { total: 50, rising: 25 }, rankedAt: new Date().toISOString(), status: "ready" as const,
   rows: [{ entryConfirmation: { baselineAt: Date.now() - 60_000, baselinePrice: 99_000, currentAt: Date.now(), currentPrice: 100_000, buyVolume: 200, sellVolume: 100, sampleCount: 10, method: "tick-rule" as const, isApproximation: true as const }, ticker: "005930", name: "삼성전자", price: 100_000, rank: 1, volume: 1_000_000, changePercent: 1, previousClose: 99_000, sources: ["volume" as const] }],
 });
 
@@ -81,7 +81,7 @@ it("waits until 09:05, buys and then reads all holdings every five minutes", asy
   expect(fetchPaperCandidates).toHaveBeenCalledTimes(1);
 });
 
-it("replaces a failed ranking request at the next ten-minute interval", async () => {
+it("시작 시 랭킹 조회가 실패하면 자동 재시도 없이 멈추고 수동 재시작을 허용한다", async () => {
   vi.setSystemTime(clock("10:13:00"));
   vi.mocked(fetchPaperCandidates).mockRejectedValueOnce(Object.assign(new Error("rate limit"), { status: 429 }));
   const runtime = await getLocalPaperRuntime();
@@ -90,7 +90,10 @@ it("replaces a failed ranking request at the next ten-minute interval", async ()
   expect(fetchPaperCandidates).toHaveBeenCalledTimes(1);
   expect((await runtime.snapshot()).positions).toHaveLength(0);
   await vi.advanceTimersByTimeAsync(1);
-  expect(fetchPaperCandidates).toHaveBeenCalledTimes(2);
+  expect(fetchPaperCandidates).toHaveBeenCalledTimes(1);
+  expect(await runtime.snapshot()).toMatchObject({ running: false, marketCheck: { status: "unavailable" } });
+  await runtime.run("start");
+  await vi.advanceTimersByTimeAsync(1);
   expect((await runtime.snapshot()).positions).toHaveLength(1);
 });
 
@@ -116,7 +119,11 @@ it("매수·매도 점검이 겹치면 매도부터 처리하고 공통 호출 �
   restorePortfolio("10:05:00", "10:05:00", 0);
   vi.mocked(fetchPaperPrices).mockImplementationOnce(async () => {
     vi.mocked(nextPaperMarketRequestAt).mockReturnValue(Date.now() + 60_000);
-    return new Map([["005930", { price: 102_000, at: Date.now() }]]);
+    return new Map([
+      ["005930", { price: 102_000, at: Date.now() }],
+      ["000660", { price: 100_000, at: Date.now() }],
+      ["035720", { price: 100_000, at: Date.now() }],
+    ]);
   });
   vi.mocked(fetchPaperCandidates).mockImplementation(async () => ({ ...candidates(), rows: [{ ...candidates().rows[0], ticker: "068270", price: 10_000, entryConfirmation: { ...candidates().rows[0].entryConfirmation, baselinePrice: 9900, currentPrice: 10_000 } }] }));
   const runtime = await getLocalPaperRuntime();
@@ -179,6 +186,8 @@ it.each(["pause", "15:00"])("보유 중 추가 매수 응답이 %s 이후 도착
 it("잔여 현금이 유지되면 보유 중에도 10분 주기로 신규 후보를 다시 확인한다", async () => {
   vi.setSystemTime(clock("10:00:00"));
   restorePortfolio();
+  vi.mocked(fetchPaperPrices).mockImplementation(async tickers =>
+    new Map(tickers.map(ticker => [ticker, { price: 100_000, at: Date.now() }])));
   vi.mocked(fetchPaperCandidates).mockImplementation(async () => ({ ...candidates(), rows: [{ ...candidates().rows[0], ticker: "068270", price: 2_000_000 }] }));
   const runtime = await getLocalPaperRuntime();
   await runtime.run("start");
@@ -325,7 +334,98 @@ it("첫 랭킹은 저장만 하고 1분 뒤 비교 기준을 전달해 확인된
   await vi.advanceTimersByTimeAsync(59_999);
   expect(fetchPaperCandidates).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1);
-  expect(fetchPaperCandidates).toHaveBeenLastCalledWith(expect.any(AbortSignal), baseline, new Set());
+  expect(fetchPaperCandidates).toHaveBeenLastCalledWith(expect.any(AbortSignal), baseline, new Set(), false);
   expect((await runtime.snapshot()).positions).toHaveLength(1);
   expect((await runtime.snapshot()).entryBaseline).toBeUndefined();
+});
+
+it("약세이면 매수 없이 한 문장으로 당일 중지하고 다음 날 해제한다", async () => {
+  vi.setSystemTime(clock("10:00:00"));
+  vi.mocked(fetchPaperCandidates).mockImplementationOnce(async () => ({
+    ...candidates(), breadth: { total: 50, rising: 19 },
+  }));
+  const runtime = await getLocalPaperRuntime();
+  await runtime.run("start");
+  await vi.advanceTimersByTimeAsync(601_000);
+  const stopped = await runtime.snapshot();
+  expect(stopped).toMatchObject({ running: false, trades: [], positions: [], marketCheck: { status: "weak" } });
+  expect(stopped.lifecycle).toBeUndefined();
+  expect(stopped.challenger).toBeUndefined();
+  expect(stopped.startBlockReason).toMatch(/^거래량 상위 주식 50개 중 19개만 올라 오늘은 자동매매를 쉬는 게 좋겠습니다\.$/);
+  expect(await runtime.run("start")).toHaveProperty("error", stopped.startBlockReason);
+  expect(fetchPaperCandidates).toHaveBeenCalledTimes(1);
+  expect(fetchPaperPrices).not.toHaveBeenCalled();
+  vi.setSystemTime(clock("10:00:00") + 86_400_000);
+  expect((await runtime.snapshot()).startBlockReason).toBeUndefined();
+  await runtime.run("start");
+  await vi.advanceTimersByTimeAsync(1);
+  expect((await runtime.snapshot()).marketCheck?.status).toBe("passed");
+});
+
+it("공통 시세로 손절한 뒤 A만 재진입하고 먼저 끝나도 B 종료까지 세션을 잠근다", async () => {
+  vi.setSystemTime(clock("10:00:00"));
+  const runtime = await getLocalPaperRuntime();
+  vi.mocked(fetchPaperPrices)
+    .mockImplementationOnce(async () => new Map([["005930", { price: 99_000, at: Date.now() }]]))
+    .mockImplementationOnce(async () => new Map([["005930", { price: 97_000, at: Date.now() }]]));
+  await runtime.run("start");
+  await vi.advanceTimersByTimeAsync(1);
+  const start = await runtime.snapshot();
+  expect(start.positions).toEqual(start.challenger?.positions);
+  expect(start.positions).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(301_000);
+  const again = await runtime.snapshot();
+  expect(fetchPaperPrices).toHaveBeenCalledExactlyOnceWith(["005930"], expect.any(AbortSignal));
+  expect(again.positions).toHaveLength(1);
+  expect(again.challenger).toMatchObject({ positions: [], blockedTickers: ["005930"], cash: 9_900_000 });
+  expect(again.comparison?.a.losses).toBe(1);
+  await vi.advanceTimersByTimeAsync(301_000);
+  const split = await runtime.snapshot();
+  expect(split.lifecycle?.stopCause).toBe("session-loss");
+  expect(split.challenger?.running).toBe(true);
+  expect(await runtime.run("new-session")).toHaveProperty("error");
+  expect(await runtime.withIdleForImprovement()).toBe(false);
+  await runtime.run("flatten");
+  await vi.advanceTimersByTimeAsync(1);
+  const end = await runtime.snapshot();
+  expect(end.lifecycle?.stopCause).toBe("session-loss");
+  expect(end.challenger?.lifecycle?.stopCause).toBe("manual");
+  expect(end.comparison).toMatchObject({ a: { losses: 2 }, b: { losses: 1 }, exclusion: "manual" });
+  expect(await runtime.run("new-session")).not.toHaveProperty("error");
+  expect((await runtime.snapshot()).challenger).toBeUndefined();
+});
+
+it("재시작 시 차단된 장세를 보존하고 자료가 부족한 상태에서는 체결하지 않는다", async () => {
+  vi.setSystemTime(clock("10:00:00"));
+  vi.mocked(readFile).mockResolvedValueOnce(JSON.stringify({
+    ...initialState(), marketCheck: { date, status: "weak", message: "약세" },
+  }));
+  const runtime = await getLocalPaperRuntime();
+  expect(await runtime.run("start")).toMatchObject({ error: "약세" });
+  expect(fetchPaperCandidates).not.toHaveBeenCalled();
+});
+
+it("일부 보유 시세가 누락되면 잔여 현금을 보존하고 시세 복구 시에만 매수를 재개한다", async () => {
+  vi.setSystemTime(clock("10:05:00"));
+  restorePortfolio("10:05:00", "10:05:00");
+  vi.mocked(fetchPaperPrices).mockResolvedValueOnce(new Map([["005930", { price: 102_000, at: Date.now() }]]))
+    .mockImplementation(async tickers => new Map(tickers.map(ticker => [ticker, { price: 100_000, at: Date.now() }])));
+  const runtime = await getLocalPaperRuntime();
+  await runtime.run("start");
+  await vi.advanceTimersByTimeAsync(299_999);
+  expect(await runtime.snapshot()).toMatchObject({ cash: 1_102_000, missingPrice: true, dataGap: true });
+  expect(fetchPaperCandidates).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1_001);
+  expect(fetchPaperCandidates).toHaveBeenCalledTimes(1);
+  expect((await runtime.snapshot()).missingPrice).toBe(false);
+});
+
+it("장세 확인이 공통 조회 제한으로 계속 밀리면 대기만 하지 않고 중지한다", async () => {
+  vi.setSystemTime(clock("10:00:00"));
+  vi.mocked(nextPaperMarketRequestAt).mockReturnValue(clock("11:00:00"));
+  const runtime = await getLocalPaperRuntime();
+  await runtime.run("start");
+  await vi.advanceTimersByTimeAsync(66_000);
+  expect(await runtime.snapshot()).toMatchObject({ running: false, marketCheck: { status: "unavailable" } });
+  expect(fetchPaperCandidates).not.toHaveBeenCalled();
 });

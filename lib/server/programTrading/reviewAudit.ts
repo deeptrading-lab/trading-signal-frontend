@@ -1,8 +1,9 @@
 import { formatNumber } from "@/lib/utils/formatMoney";
 import type { PaperReviewAudit, PaperSessionReview, Trade, TradingLifecycle } from "@/lib/types/programTrading/programTrading";
-import { isVolumeBasketPolicy, RULES, RULES_VERSION } from "./engine";
+import { isVolumeBasketPolicy, RULES, usesEntryConfirmation } from "./engine";
 
 export type JournalEvent = {
+  track?: "A" | "B";
   id: string;
   at: string;
   kind: "trade" | "session";
@@ -24,6 +25,7 @@ export function auditPaperSession(review: PaperSessionReview, events: JournalEve
   const trades = events.flatMap(event => event.trade ? [event.trade] : []);
   const positions = new Map<string, Trade>();
   const lastExit = new Map<string, number>();
+  const stopped = new Set<string>();
   const mismatches: string[] = [];
   let cash = review.lifecycle.beforeBalance;
   let net = 0;
@@ -46,8 +48,11 @@ export function auditPaperSession(review: PaperSessionReview, events: JournalEve
 
     if (trade.side === "buy") {
       buys++;
-      if (event.rulesVersion === RULES_VERSION && (!trade.evidence?.candidate || !isEntryConfirmed(trade.evidence.candidate, trade.evidence.observedAt))) {
+      if (usesEntryConfirmation(event.rulesVersion) && (!trade.evidence?.candidate || !isEntryConfirmed(trade.evidence.candidate, trade.evidence.observedAt))) {
         mismatches.push(`${trade.id} 최근 가격 상승·추정 매수세 우위 근거 확인 필요`);
+      }
+      if (event.track === "B" && stopped.has(trade.ticker)) {
+        mismatches.push(`${trade.id} B 전략 손절 후 재진입 제한 위반`);
       }
       const previousExit = lastExit.get(trade.ticker);
       if (trade.reason !== (current ? "volume-rank" : "breakout") || trade.minute < rules.entryStart || trade.minute >= rules.entryEnd || positions.has(trade.ticker) ||
@@ -62,6 +67,7 @@ export function auditPaperSession(review: PaperSessionReview, events: JournalEve
     }
 
     sells++;
+    if (trade.reason === "stop") stopped.add(trade.ticker);
     cash += gross - fee;
     const entry = positions.get(trade.ticker);
     if (!entry || entry.quantity !== trade.quantity) {
@@ -103,7 +109,7 @@ export function auditPaperSession(review: PaperSessionReview, events: JournalEve
   if (currentSession) {
     const evidenceCount = trades.filter(trade => trade.side === "buy" && trade.evidence?.candidate?.rank && trade.evidence.candidate.volume).length;
     if (evidenceCount) audit.verified.push({ title: "매수 후보 순위 기록", evidence: `매수 ${buys}건 중 ${evidenceCount}건에 순위, 거래량, 가상 체결가를 기록했습니다.` });
-    if (events.some(event => event.rulesVersion === RULES_VERSION)) audit.unverified.push({ title: "매수세는 틱룰 추정치", evidence: "최근 1분 내 최대 200체결 표본으로 방향을 추정합니다. 실제 매수·매도 주도 체결량과 표본 밖 수급은 확인하지 못했습니다." });
+    if (events.some(event => usesEntryConfirmation(event.rulesVersion))) audit.unverified.push({ title: "매수세는 틱룰 추정치", evidence: "최근 1분 내 최대 50체결 표본으로 방향을 추정합니다. 실제 매수·매도 주도 체결량과 표본 밖 수급은 확인하지 못했습니다." });
     const fallback = trades.filter(trade => trade.reason === "last-mark");
     if (fallback.length) audit.unverified.push({ title: "마지막 기록가 가상 정산", evidence: `${fallback.length}건은 종료 시점의 신규 시세를 확인하지 못했습니다.` });
     if (!buys) audit.unverified.push({ title: "체결 없는 세션", evidence: "후보가 없었거나 목록을 사용할 수 없었던 경우 손익 비교가 어렵습니다." });

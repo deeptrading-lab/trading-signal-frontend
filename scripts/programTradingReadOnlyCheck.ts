@@ -1,4 +1,5 @@
 import { isTossConfigured } from "../lib/api/toss/client";
+import { RULES } from "../lib/server/programTrading/engine";
 import { paperSession } from "../lib/server/programTrading/tossPaper";
 
 const now = Date.now();
@@ -6,7 +7,7 @@ const session = paperSession(now);
 const configured = isTossConfigured();
 console.log(JSON.stringify({
   configured,
-  canStartNow: configured && !session.weekend && now >= session.openAt && now < session.closeAt,
+  canStartNow: configured && !session.weekend && now >= session.openAt && session.minute < RULES.profitCloseMinute,
   candidateStartAt: new Date(session.scanAt).toISOString(),
   closeAt: new Date(session.closeAt).toISOString(),
 }));

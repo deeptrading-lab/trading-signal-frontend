@@ -163,3 +163,27 @@ it("랭킹 갱신 지연 30초를 허용하고 실제 API가 지원하는 체결
   expect(tossGet).toHaveBeenCalledWith("/api/v1/trades", { symbol: "005930", count: 50 }, "program-paper", signal);
   expect(result).toMatchObject({ status: "ready", phase: "confirmed", diagnostics: { risingCandidates: 1, confirmedCandidates: 1, tradeFailures: 0 } });
 });
+
+it("장세 표본은 매수 필터보다 먼저 수집하고 중복·정지·ETF·기준가 누락을 제외한다", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(liveTime));
+  vi.mocked(tossGet).mockResolvedValue({ rankedAt: liveTime, rankings: [
+    row("000001", 1_500_000, "0.01"), row("000001", 1_500_000, "0.01"),
+    row("000002", 500_000, "-0.01", "9900"), row("000003", 10, "0", "9990"),
+    row("000004", 1_500_000, "0.01"), row("000005", 1_500_000, "0.01"),
+    { ...row("000006", 1_500_000, "0.01"), price: { lastPrice: "1000" } },
+  ] });
+  vi.mocked(getTossStockMasters).mockImplementationOnce(async symbols => new Map(symbols.map(symbol => [
+    symbol, { symbol, securityType: symbol === "000004" ? "ETF" : "STOCK", koreanMarketDetail: { krxTradingSuspended: symbol === "000005" } },
+  ])));
+  const result = await fetchPaperCandidates(signal, undefined, new Set(), true);
+  expect(result.breadth).toEqual({ total: 3, rising: 1 });
+  expect(result.rows.map(r => r.ticker)).toEqual(["000001"]);
+});
+
+it("당일이라도 60초 넘게 지연된 보유 가격은 청산에 사용하지 않는다", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(liveTime));
+  vi.mocked(tossGet).mockResolvedValue([{ symbol: "005930", currency: "KRW", lastPrice: "10000", timestamp: "2026-11-09T09:03:59+09:00" }]);
+  expect((await fetchPaperPrices(["005930"], signal)).size).toBe(0);
+});

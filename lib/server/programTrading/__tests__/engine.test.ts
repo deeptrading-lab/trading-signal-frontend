@@ -163,3 +163,11 @@ it("does not use a partial price response to trigger account-wide profit closure
   expect(state.running).toBe(true);
   expect(state.positions).toHaveLength(2);
 });
+
+it("전 종목의 유효 시세로 평가손실 2%에 도달하면 손절가 미도달 종목도 함께 정리한다", () => {
+  const state = opened([ranked("005930", 100, 1), ranked("000660", 100, 2)], 10_000);
+  const at = now + 300_000;
+  observePrices(state, new Map([["005930", { price: 96, at }], ["000660", { price: 100, at }]]), at);
+  expect(state).toMatchObject({ running: false, positions: [], cash: 9800, lifecycle: { stopCause: "session-loss" } });
+  expect(state.trades.slice(-2).map(t => t.reason)).toEqual(["kill", "kill"]);
+});

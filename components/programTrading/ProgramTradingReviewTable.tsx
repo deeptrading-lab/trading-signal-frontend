@@ -57,7 +57,7 @@ export function ProgramTradingReviewTable({ review }: { review: PaperSessionRevi
 
   return (
     <section className="min-w-0 space-y-sm border-t border-border-line pt-md" aria-labelledby="session-summary">
-      <h2 id="session-summary" className="text-h2 font-bold text-text-strong">{C.summary}</h2>
+      <h2 id="session-summary" className="text-h2 font-bold text-text-strong">{review.comparison ? C.summaryA : C.summary}</h2>
       <dl className="grid grid-cols-2 gap-px border-y border-border-line bg-border-line sm:grid-cols-3">
         {metrics.map(([label, value, direction]) => (
           <div key={label} className="min-w-0 bg-surface p-sm last:col-span-2 sm:p-md sm:last:col-span-1">

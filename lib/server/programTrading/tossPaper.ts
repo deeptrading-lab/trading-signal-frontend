@@ -42,7 +42,7 @@ export function emptyPaperCandidates(now = Date.now(), status: CandidateSnapshot
   return { status, rows: [], checkedAt: new Date(now).toISOString(), expiresAt: new Date(now + RULES.candidateIntervalMs).toISOString() };
 }
 
-export async function fetchPaperCandidates(signal: AbortSignal, baseline?: CandidateSnapshot, held = new Set<string>()): Promise<CandidateSnapshot> {
+export async function fetchPaperCandidates(signal: AbortSignal, baseline?: CandidateSnapshot, held = new Set<string>(), checkMarket = false): Promise<CandidateSnapshot> {
   const result = await tossGet<{ rankedAt?: string; rankings?: RankingRow[] }>("/api/v1/rankings", {
     type: "MARKET_TRADING_VOLUME", marketCountry: "KR", duration: "realtime", count: RULES.rankingCount,
   }, PAPER_MARKET_SOURCE, signal);
@@ -53,6 +53,8 @@ export async function fetchPaperCandidates(signal: AbortSignal, baseline?: Candi
   if (!Number.isFinite(rankedAt) || rankedAt < session.openAt || rankedAt > now || !Array.isArray(result?.rankings)) return snapshot;
 
   const candidates: ProgramCandidate[] = [];
+  // Count falling and flat stocks too, before the momentum and volume filters.
+  const universe = new Map<string, boolean>();
   for (const row of result.rankings.slice(0, RULES.rankingCount)) {
     const ticker = row?.symbol ?? "";
     const volume = Number(row?.tradingVolume);
@@ -60,8 +62,12 @@ export async function fetchPaperCandidates(signal: AbortSignal, baseline?: Candi
     const previousClose = Number(row?.price?.basePrice);
     const changePercent = Number(row?.price?.changeRate) * 100;
     if (!/^[0-9][A-Z0-9]{5}$/.test(ticker) || row?.currency !== "KRW"
-      || !Number.isSafeInteger(volume) || volume < RULES.minVolume
-      || !Number.isSafeInteger(price) || price <= 0 || !isEntryChangeAllowed(changePercent)) continue;
+      || !Number.isSafeInteger(volume) || volume <= 0
+      || !Number.isSafeInteger(price) || price <= 0) continue;
+    if (checkMarket && Number.isSafeInteger(previousClose) && previousClose > 0 && !universe.has(ticker)) {
+      universe.set(ticker, price > previousClose);
+    }
+    if (volume < RULES.minVolume || !isEntryChangeAllowed(changePercent)) continue;
     candidates.push({
       ticker, name: getSymbolName(ticker) || ticker, price, changePercent, previousClose: previousClose > 0 ? previousClose : 0,
       sources: ["volume"], volume,
@@ -70,15 +76,24 @@ export async function fetchPaperCandidates(signal: AbortSignal, baseline?: Candi
   candidates.sort((a, b) => b.volume! - a.volume! || a.ticker.localeCompare(b.ticker));
   let masters: Awaited<ReturnType<typeof getTossStockMasters>>;
   try {
-    masters = await getTossStockMasters(candidates.map(row => row.ticker), PAPER_MARKET_SOURCE, signal);
+    const symbols = checkMarket ? [...universe.keys()] : candidates.map(row => row.ticker);
+    masters = await getTossStockMasters(symbols, PAPER_MARKET_SOURCE, signal);
   } catch {
     // 기업 주식인지 확인할 수 없으면 추정으로 매수하지 않는다.
     return emptyPaperCandidates(Date.now());
   }
+  const isTradableStock = (ticker: string) => {
+    const master = masters.get(ticker);
+    return master?.securityType?.toUpperCase() === "STOCK" && !master.koreanMarketDetail?.krxTradingSuspended;
+  };
+  if (checkMarket) {
+    const stocks = [...universe].filter(([ticker]) => isTradableStock(ticker));
+    snapshot.breadth = { total: stocks.length, rising: stocks.filter(([, rising]) => rising).length };
+  }
   const unique = new Map<string, ProgramCandidate>();
   for (const row of candidates) {
     const master = masters.get(row.ticker);
-    if (master?.securityType?.toUpperCase() !== "STOCK") continue;
+    if (!master || !isTradableStock(row.ticker)) continue;
     if (!held.has(row.ticker) && !unique.has(row.ticker)) unique.set(row.ticker, {
       ...row, name: master.name?.trim() || master.englishName?.trim() || row.name, rank: unique.size + 1,
     });
@@ -125,7 +140,7 @@ export async function fetchPaperPrices(tickers: string[], signal: AbortSignal): 
     const price = Number(row?.lastPrice);
     const at = Date.parse(row?.timestamp ?? "");
     if (!symbols.has(ticker) || row.currency !== "KRW" || !Number.isSafeInteger(price) || price <= 0
-      || !Number.isFinite(at) || at < openAt || at > now || at <= (result.get(ticker)?.at ?? 0)) continue;
+      || !Number.isFinite(at) || at < openAt || at > now || now - at > RULES.priceFreshnessMs || at <= (result.get(ticker)?.at ?? 0)) continue;
     result.set(ticker, { price, at });
   }
   return result;

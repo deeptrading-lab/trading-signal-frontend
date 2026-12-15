@@ -10,7 +10,7 @@ export function useQueryProgramTrading() {
     queryKey: queryKeys.programTrading,
     queryFn: ({ signal }) => getProgramState(signal),
     refetchInterval: ({ state: { data } }) =>
-      data && (data.running || data.positions.length || data.lifecycle?.status === "stopping" || data.assetSyncStatus === "error")
+      data && (data.running || data.challenger?.running || data.challenger?.lifecycle?.status === "stopping" || data.positions.length || data.lifecycle?.status === "stopping" || data.assetSyncStatus === "error")
         ? ACTIVE_REFRESH_MS
         : IDLE_REFRESH_MS,
     retry: false,

@@ -9,7 +9,7 @@ vi.mock("@/lib/server/programTrading/assetsStore", () => ({ readProgramAssets: a
 
 vi.mock("@/lib/server/programTrading/tossPaper", async importOriginal => {
   const actual = await importOriginal<typeof import("@/lib/server/programTrading/tossPaper")>();
-  return { ...actual, requireTossPaperConfig: vi.fn(), fetchPaperCandidates: vi.fn(async () => actual.emptyPaperCandidates()) };
+  return { ...actual, requireTossPaperConfig: vi.fn(), fetchPaperCandidates: vi.fn(async () => ({ ...actual.emptyPaperCandidates(), status: "empty", breadth: { total: 50, rising: 25 }, rankedAt: new Date().toISOString() })) };
 });
 
 vi.mock("node:fs/promises", () => ({

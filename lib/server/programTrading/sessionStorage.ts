@@ -1,7 +1,8 @@
 import { readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import type { PaperPerformancePoint, PaperSessionReview } from "@/lib/types/programTrading/programTrading";
+import { recentComparison, weeklyComparisons } from "./comparison";
+import type { PaperComparison, PaperPerformancePoint, PaperSessionReview } from "@/lib/types/programTrading/programTrading";
 
 export const paperSessionDirectory = ".local/program-trading/toss-paper";
 export const paperArchiveDirectory = ".local/program-trading/toss-paper-archive";
@@ -76,6 +77,7 @@ export async function loadPaperReviews(requestedId?: string, { includePerformanc
     json = selected.id === "current" ? currentReview : await readReview(join(archiveDirectory, selected.id));
   }
   const review: PaperSessionReview | null = json === null ? null : JSON.parse(json);
+  const comparisons: PaperComparison[] = [];
   const performance = includePerformance ? (await Promise.all(sessions.map(async ({ id }) => {
     const report = id === selected?.id ? review : await (async () => {
       const saved = id === "current" ? currentReview : await readReview(join(archiveDirectory, id));
@@ -84,8 +86,9 @@ export async function loadPaperReviews(requestedId?: string, { includePerformanc
     const { finishedAt, returnPct } = report?.lifecycle ?? {};
     if (!finishedAt || !Number.isFinite(Date.parse(finishedAt)) || returnPct == null
       || !Number.isFinite(returnPct) || !report || !Number.isFinite(report.balanceChange)) return null;
+    if (report.comparison) comparisons.push(report.comparison);
     return { id, finishedAt, returnPct, balanceChange: report.balanceChange };
   }))).filter((point): point is PaperPerformancePoint => point !== null)
     .sort((a, b) => Date.parse(a.finishedAt) - Date.parse(b.finishedAt)) : [];
-  return { sessions, selectedId: selected?.id, review, performance };
+  return { sessions, selectedId: selected?.id, review, performance, weeks: weeklyComparisons(comparisons), recent: recentComparison(comparisons) };
 }

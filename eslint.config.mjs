@@ -7,6 +7,7 @@ const eslintConfig = [
   {
     ignores: [
       ".next/**",
+      ".local/program-trading/tooling/**", // 로컬에 별도 설치한 외부 도식 생성기
       "node_modules/**",
       "next-env.d.ts",
       // Figma Make export (PRD finsight-redesign §9 q8 RESOLVED 옵션 B): 시리즈 머지 후 별도 cleanup PR 로 제거.

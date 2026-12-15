@@ -3,9 +3,12 @@ import type { PaperPrice } from "./tossPaper";
 import { ENTRY_RULES, isEntryConfirmed } from "./entryConfirmation";
 import { DEFAULT_PROGRAM_ASSETS } from "@/lib/validation/programTrading/assets";
 
-export const RULES_VERSION = "program-v9-rising-buy-pressure";
+export const RULES_VERSION = "program-v10-breadth-reentry";
+export function usesEntryConfirmation(version: string | undefined) {
+  return version === RULES_VERSION || version === "program-v9-rising-buy-pressure";
+}
 export function isVolumeBasketPolicy(version: string | undefined) {
-  return version === RULES_VERSION || version === "program-v8-cash-reinvestment" || version === "program-v7-afternoon-close" || version === "program-v6-volume-basket";
+  return usesEntryConfirmation(version) || version === "program-v8-cash-reinvestment" || version === "program-v7-afternoon-close" || version === "program-v6-volume-basket";
 }
 export const RULES = {
   ...ENTRY_RULES,
@@ -14,6 +17,10 @@ export const RULES = {
   profitCloseMinute: 15 * 60,
   closeMinute: 15 * 60 + 30,
   rankingCount: 100,
+  breadthMinStocks: 30,
+  breadthMinRisingPercent: 40,
+  comparisonCostBps: 25,
+  priceFreshnessMs: 60_000,
   minVolume: 1_000_000,
   maxEntryChangePercent: 20,
   candidateIntervalMs: 10 * 60_000,
@@ -54,7 +61,8 @@ export function isEntryChangeAllowed(changePercent: number) {
 }
 
 export function buyCandidates(state: TradingState, snapshot: CandidateSnapshot, now: number) {
-  if (!state.running || state.lifecycle?.status !== "running"
+  if (!state.running || state.missingPrice || state.lifecycle?.status !== "running"
+    || (state.marketCheck && state.marketCheck.status !== "passed")
     || state.minute < RULES.candidateStart || state.minute >= RULES.profitCloseMinute) return;
   if (snapshot.phase === "baseline" && snapshot.status === "ready" && snapshot.rows.length) {
     state.entryBaseline = snapshot;
@@ -63,7 +71,7 @@ export function buyCandidates(state: TradingState, snapshot: CandidateSnapshot, 
     return;
   }
   delete state.entryBaseline;
-  const excluded = new Set(state.positions.map(position => position.ticker));
+  const excluded = new Set([...state.positions.map(position => position.ticker), ...(state.blockedTickers ?? [])]);
   const rows = (snapshot.status === "ready" ? snapshot.rows : []).filter(candidate => {
     if (excluded.has(candidate.ticker) || !isEntryChangeAllowed(candidate.changePercent) || !isEntryConfirmed(candidate, now)) return false;
     excluded.add(candidate.ticker);
@@ -96,6 +104,8 @@ function sell(state: TradingState, position: Position, price: number, reason: Re
   const net = proceeds - position.entry * position.quantity - entryFee;
   state.cash += proceeds;
   state.realized += net;
+  // Only the challenger starts with an explicit session blocklist.
+  if (reason === "stop") state.blockedTickers?.push(position.ticker);
   state.positions = state.positions.filter(item => item !== position);
   state.trades.push({
     id: `${++state.tick}-${position.ticker}-sell`, ticker: position.ticker, name: position.name,
@@ -115,6 +125,12 @@ export function observePrices(state: TradingState, prices: Map<string, PaperPric
     if (observation && observation.at >= (position.lastFreshAt ?? 0)) position.mark = observation.price;
   }
   updateEquity(state);
+  state.missingPrice = !complete;
+  if (!complete) state.dataGap = true;
+  if (complete && state.equity * 100 <= state.lifecycle!.beforeBalance * (100 - RULES.sessionLossPercent)) {
+    closeSession(state, prices, "session-loss", now);
+    return;
+  }
   if (state.minute >= RULES.profitCloseMinute && complete && state.equity > state.lifecycle!.beforeBalance) {
     closeSession(state, prices, "afternoon-profit", now);
     return;
@@ -150,6 +166,7 @@ function finishSession(state: TradingState, cause: NonNullable<NonNullable<Tradi
   if (!lifecycle) return;
   const after = state.cash;
   state.running = false;
+  delete state.missingPrice;
   state.lifecycle = {
     ...lifecycle, status: "completed", stopCause: cause, finishedAt: new Date(now).toISOString(),
     afterBalance: after, returnPct: (after / lifecycle.beforeBalance - 1) * 100,
@@ -157,7 +174,7 @@ function finishSession(state: TradingState, cause: NonNullable<NonNullable<Tradi
   };
 }
 
-export function closeSession(state: TradingState, prices: Map<string, PaperPrice>, cause: "manual" | "close" | "afternoon-profit", now: number) {
+export function closeSession(state: TradingState, prices: Map<string, PaperPrice>, cause: "manual" | "close" | "afternoon-profit" | "session-loss", now: number) {
   for (const position of state.positions) {
     if (!isVolumeBasketPolicy(state.policyVersion)) {
       // Retire legacy positions at their historical paper valuation without entering another trade.
@@ -169,7 +186,7 @@ export function closeSession(state: TradingState, prices: Map<string, PaperPrice
     const observation = prices.get(position.ticker);
     const fresh = observation && observation.at >= (position.lastFreshAt ?? 0);
     if (!fresh) state.lifecycle!.forcedAt = new Date(now).toISOString();
-    sell(state, position, fresh ? observation.price : position.mark, fresh ? cause : "last-mark", now);
+    sell(state, position, fresh ? observation.price : position.mark, fresh ? (cause === "session-loss" ? "kill" : cause) : "last-mark", now);
   }
   updateEquity(state);
   finishSession(state, cause, now);

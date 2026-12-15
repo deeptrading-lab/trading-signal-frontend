@@ -16,11 +16,12 @@ const headers = { "Cache-Control": "no-store" };
 const fail = (status: number, error: string) => NextResponse.json({ error }, { status, headers });
 
 async function respondWithState(state: TradingState) {
-  const candidateNames = new Map(state.candidates.rows.map(({ ticker, name }) => [ticker, name]));
+  const tracks = state.challenger ? [state, state.challenger] : [state];
+  const candidateNames = new Map(tracks.flatMap(t => t.candidates.rows).map(({ ticker, name }) => [ticker, name]));
   const seedNames = new Map<string, string | null>();
 
   // 시드에 없는 신규·소형 종목도 표시한다. 같은 종목의 후보/보유/체결 행은 한 번만 조회한다.
-  const rows = [...state.candidates.rows, ...state.positions, ...state.trades];
+  const rows = tracks.flatMap(t => [...t.candidates.rows, ...t.positions, ...t.trades]);
   const missingTickers = [...new Set(rows.filter(row =>
     !pickStockName(row.ticker, [candidateNames.get(row.ticker), row.name, getSymbolName(row.ticker)]),
   ).map(row => row.ticker))];
@@ -45,12 +46,13 @@ async function respondWithState(state: TradingState) {
     return name ? { ...row, name } : row;
   }
 
-  return NextResponse.json({
-    ...state,
-    candidates: { ...state.candidates, rows: state.candidates.rows.map(withStockName) },
-    positions: state.positions.map(withStockName),
-    trades: state.trades.map(withStockName),
-  }, { headers });
+  const named = (track: TradingState) => ({
+    ...track,
+    candidates: { ...track.candidates, rows: track.candidates.rows.map(withStockName) },
+    positions: track.positions.map(withStockName),
+    trades: track.trades.map(withStockName),
+  });
+  return NextResponse.json({ ...named(state), challenger: state.challenger && named(state.challenger) }, { headers });
 }
 
 async function handle(request: NextRequest) {

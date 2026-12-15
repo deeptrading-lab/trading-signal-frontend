@@ -2,13 +2,13 @@ import { readFile, writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getLocalPaperRuntime } from "../localPaperRuntime";
 import { readProgramAssets, saveProgramAssets } from "../assetsStore";
-import { emptyPaperCandidates } from "../tossPaper";
+import { emptyPaperCandidates, fetchPaperCandidates } from "../tossPaper";
 import { PROGRAM_ASSETS_COPY as C } from "@/lib/copy/programTrading/assets";
 import { initialState } from "../engine";
 
 vi.mock("node:fs/promises", () => ({ mkdir: vi.fn(), readdir: vi.fn(async () => []), readFile: vi.fn(), appendFile: vi.fn(), rename: vi.fn(), writeFile: vi.fn() }));
 vi.mock("../assetsStore", () => ({ readProgramAssets: vi.fn(), saveProgramAssets: vi.fn() }));
-vi.mock("../tossPaper", async original => ({ ...await original<typeof import("../tossPaper")>(), requireTossPaperConfig: vi.fn(), fetchPaperCandidates: vi.fn(async () => emptyPaperCandidates()), fetchPaperPrices: vi.fn(async () => new Map()) }));
+vi.mock("../tossPaper", async original => ({ ...await original<typeof import("../tossPaper")>(), requireTossPaperConfig: vi.fn(), fetchPaperCandidates: vi.fn(async () => ({ ...emptyPaperCandidates(), status: "empty", breadth: { total: 50, rising: 25 }, rankedAt: new Date().toISOString() })), fetchPaperPrices: vi.fn(async () => new Map()) }));
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -99,4 +99,16 @@ it("recovers an unsaved completed account session after a process restart", asyn
   await vi.advanceTimersByTimeAsync(1);
   expect((await paper.snapshot()).assetSyncStatus).toBe("saved");
   expect(saveProgramAssets).toHaveBeenCalledWith("a", 10_100_000, { startedAt: state.lifecycle.startedAt, finishedAt: state.lifecycle.finishedAt });
+});
+
+it("장세가 약하면 두 원장과 계좌 이월 없이 시작을 중단한다", async () => {
+  vi.mocked(fetchPaperCandidates).mockResolvedValueOnce({
+    ...emptyPaperCandidates(Date.now(), "empty"), rankedAt: new Date().toISOString(), breadth: { total: 40, rising: 5 },
+  });
+  const runtime = await getLocalPaperRuntime("a");
+  await runtime.run("start");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(await runtime.snapshot()).toMatchObject({ running: false, marketCheck: { status: "weak" } });
+  expect(saveProgramAssets).not.toHaveBeenCalled();
+  expect(vi.mocked(writeFile).mock.calls.every(([path]) => String(path).endsWith("state.tmp"))).toBe(true);
 });

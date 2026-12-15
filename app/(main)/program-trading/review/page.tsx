@@ -8,6 +8,7 @@ import { PROGRAM_BROWSER_COOKIE } from "@/lib/auth/programBrowser";
 import { programBrowserAccount } from "@/lib/server/programTrading/accountIdentity";
 import { AccessDeniedView } from "@/components/layout/AccessDeniedView";
 import { ProgramTradingPerformance } from "@/components/programTrading/ProgramTradingPerformance";
+import { ProgramTradingComparison, ProgramTradingWeeks } from "@/components/programTrading/ProgramTradingComparison";
 import { ProgramTradingReviewTable } from "@/components/programTrading/ProgramTradingReviewTable";
 import { PROGRAM_REVIEW_COPY as C } from "@/lib/copy/programTrading/programTrading";
 import { allowsLocalProgramHost } from "@/lib/server/programTrading/localRequest";
@@ -109,8 +110,11 @@ export default async function ProgramTradingReviewPage({
             </details>
           )}
           <div className="min-w-0 space-y-lg lg:col-start-1 lg:row-start-1">
+            {!shared && localResult && <ProgramTradingWeeks weeks={localResult.weeks} recent={localResult.recent} />}
             {result.review ? (
               <>
+                {result.review.marketCheck?.status === "passed" && <p className="text-body-sm text-text-muted">{result.review.marketCheck.message}</p>}
+                {result.review.comparison && <ProgramTradingComparison comparison={result.review.comparison} />}
                 <Suspense fallback={<ProgramTradingEvaluationStatus message={C.evaluationLoading} />}>
                   <ProgramTradingEvaluation startedAt={result.review.lifecycle.startedAt} canApply={local && !shared} />
                 </Suspense>
