@@ -5,7 +5,7 @@
     "output": ".archify/program-rules/sell.html",
     "repository": {
       "url": "git@github.com:deeptrading-lab/trading-signal-frontend.git",
-      "revision": "d0014257ec84db9ad9b0637a1e74dbbccbafd8bd",
+      "revision": "280b872d41c7449fc4bb53bdaa558e20a271a65e",
       "link_mode": "local-only"
     },
     "title": "자동매매 · 보유 종목 매도와 재탐색",
@@ -29,22 +29,26 @@
     },
     {
       "id": "step2",
-      "label": "오후 수익 확인"
+      "label": "평가 손실"
     },
     {
       "id": "step3",
-      "label": "종목 손익"
+      "label": "오후 수익 확인"
     },
     {
       "id": "step4",
-      "label": "가상 매도"
+      "label": "종목 손익"
     },
     {
       "id": "step5",
-      "label": "남은 보유"
+      "label": "가상 매도"
     },
     {
       "id": "step6",
+      "label": "남은 보유"
+    },
+    {
+      "id": "step7",
       "label": "세션 손익"
     }
   ],
@@ -56,7 +60,7 @@
       "type": "security",
       "icon": "decision",
       "label": "보유 종목은 5분마다 현재가 확인",
-      "sublabel": "토스 보유 종목 전체를 한 번에 조회",
+      "sublabel": "두 전략 보유 합집합 · 60초 이내 유효가만 사용",
       "width": 240,
       "sources": [
         {
@@ -72,7 +76,7 @@
       "type": "security",
       "icon": "decision",
       "label": "429·가격 누락",
-      "sublabel": "해당 종목 보유 · 다음 조회 대기",
+      "sublabel": "해당 종목 보유 · 시세 복구까지 A/B 매수 중단",
       "width": 240,
       "sources": [
         {
@@ -87,9 +91,9 @@
       "col": 0,
       "type": "security",
       "icon": "decision",
-      "label": "15:00 이후 전체 평가자산 &gt; 시작 자산인가요?",
-      "sublabel": "전 종목 유효 가격 확보 시 판단 · 0%는 미충족",
-      "width": 323,
+      "label": "세션 평가손실 2% 이상인가요?",
+      "sublabel": "전략별 전 종목 유효 가격 확보 시 우선 판단",
+      "width": 240,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",
@@ -104,7 +108,7 @@
       "type": "security",
       "icon": "decision",
       "label": "예",
-      "sublabel": "전량 매도 후 종료 · 아니오/가격 누락",
+      "sublabel": "해당 전략 전량 청산 후 종료",
       "width": 240,
       "sources": [
         {
@@ -119,6 +123,38 @@
       "col": 0,
       "type": "security",
       "icon": "decision",
+      "label": "15:00 이후 전체 평가자산 &gt; 시작 자산인가요?",
+      "sublabel": "전 종목 유효 가격 확보 시 판단 · 0%는 미충족",
+      "width": 323,
+      "sources": [
+        {
+          "path": "docs/program-trading/rules.template.html",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "id": "step3-alternate",
+      "lane": "step3",
+      "col": 1,
+      "type": "security",
+      "icon": "decision",
+      "label": "예",
+      "sublabel": "전량 매도 후 종료 · 아니오/가격 누락",
+      "width": 240,
+      "sources": [
+        {
+          "path": "docs/program-trading/rules.template.html",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "id": "step4",
+      "lane": "step4",
+      "col": 0,
+      "type": "security",
+      "icon": "decision",
       "label": "매수가 대비 손익 확인",
       "sublabel": "+2% 이상 익절 · −1% 이하 손절",
       "width": 240,
@@ -130,8 +166,8 @@
       ]
     },
     {
-      "id": "step3-alternate",
-      "lane": "step3",
+      "id": "step4-alternate",
+      "lane": "step4",
       "col": 1,
       "type": "security",
       "icon": "decision",
@@ -146,8 +182,8 @@
       ]
     },
     {
-      "id": "step4",
-      "lane": "step4",
+      "id": "step5",
+      "lane": "step5",
       "col": 0,
       "type": "backend",
       "icon": "active",
@@ -162,13 +198,13 @@
       ]
     },
     {
-      "id": "step5",
-      "lane": "step5",
+      "id": "step6",
+      "lane": "step6",
       "col": 0,
       "type": "security",
       "icon": "decision",
       "label": "보유 종목이 모두 없어졌나요?",
-      "sublabel": "보유 0일 때만 세션 수익률 판단",
+      "sublabel": "보유 0일 때 현금 기준 세션 한도 판단",
       "width": 240,
       "sources": [
         {
@@ -178,8 +214,8 @@
       ]
     },
     {
-      "id": "step5-alternate",
-      "lane": "step5",
+      "id": "step6-alternate",
+      "lane": "step6",
       "col": 1,
       "type": "security",
       "icon": "decision",
@@ -194,8 +230,8 @@
       ]
     },
     {
-      "id": "step6",
-      "lane": "step6",
+      "id": "step7",
+      "lane": "step7",
       "col": 0,
       "type": "security",
       "icon": "decision",
@@ -210,8 +246,8 @@
       ]
     },
     {
-      "id": "step6-alternate",
-      "lane": "step6",
+      "id": "step7-alternate",
+      "lane": "step7",
       "col": 1,
       "type": "security",
       "icon": "decision",
@@ -265,15 +301,15 @@
     },
     {
       "from": "step4",
+      "to": "step4-alternate",
+      "role": "branch",
+      "variant": "security"
+    },
+    {
+      "from": "step4",
       "to": "step5",
       "fromSide": "bottom",
       "toSide": "top"
-    },
-    {
-      "from": "step5",
-      "to": "step5-alternate",
-      "role": "branch",
-      "variant": "security"
     },
     {
       "from": "step5",
@@ -286,6 +322,18 @@
       "to": "step6-alternate",
       "role": "branch",
       "variant": "security"
+    },
+    {
+      "from": "step6",
+      "to": "step7",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "step7",
+      "to": "step7-alternate",
+      "role": "branch",
+      "variant": "security"
     }
   ],
   "mainPath": [
@@ -294,6 +342,7 @@
     "step3",
     "step4",
     "step5",
-    "step6"
+    "step6",
+    "step7"
   ]
 }

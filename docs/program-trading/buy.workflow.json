@@ -5,7 +5,7 @@
     "output": ".archify/program-rules/buy.html",
     "repository": {
       "url": "git@github.com:deeptrading-lab/trading-signal-frontend.git",
-      "revision": "d0014257ec84db9ad9b0637a1e74dbbccbafd8bd",
+      "revision": "280b872d41c7449fc4bb53bdaa558e20a271a65e",
       "link_mode": "local-only"
     },
     "title": "자동매매 · 후보 선정과 가상 매수",
@@ -37,30 +37,34 @@
     },
     {
       "id": "step4",
-      "label": "후보 조건"
+      "label": "장세 확인"
     },
     {
       "id": "step5",
-      "label": "최근 상승"
+      "label": "후보 조건"
     },
     {
       "id": "step6",
-      "label": "추정 매수세"
+      "label": "최근 상승"
     },
     {
       "id": "step7",
-      "label": "순위"
+      "label": "추정 매수세"
     },
     {
       "id": "step8",
-      "label": "보유 제외"
+      "label": "순위"
     },
     {
       "id": "step9",
-      "label": "예산"
+      "label": "보유 제외"
     },
     {
       "id": "step10",
+      "label": "예산"
+    },
+    {
+      "id": "step11",
       "label": "가상 체결"
     }
   ],
@@ -119,9 +123,9 @@
       "col": 1,
       "type": "security",
       "icon": "decision",
-      "label": "현금 없음·호출 제한·다음 매도 점검 임박",
+      "label": "현금 없음·보유 가격 누락·호출 제한·매도 임박",
       "sublabel": "후보 조회 대기",
-      "width": 290.5,
+      "width": 329.5,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",
@@ -151,8 +155,8 @@
       "col": 1,
       "type": "security",
       "icon": "decision",
-      "label": "당일 랭킹 없음·429",
-      "sublabel": "10분 대기",
+      "label": "첫 조회 실패",
+      "sublabel": "중지 · 이후 실패는 10분 대기",
       "width": 240,
       "sources": [
         {
@@ -167,6 +171,38 @@
       "col": 0,
       "type": "security",
       "icon": "decision",
+      "label": "첫 조회에서 장세가 양호한가요?",
+      "sublabel": "정지 제외 · 중복 없는 STOCK 30개 이상 · 전일보다 상승한 비중 40% 이상",
+      "width": 356.8,
+      "sources": [
+        {
+          "path": "docs/program-trading/rules.template.html",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "id": "step4-alternate",
+      "lane": "step4",
+      "col": 1,
+      "type": "security",
+      "icon": "decision",
+      "label": "약세·자료 부족·65초 초과 대기",
+      "sublabel": "사유 표시 후 중지 · 약세는 당일 잠금",
+      "width": 240,
+      "sources": [
+        {
+          "path": "docs/program-trading/rules.template.html",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "id": "step5",
+      "lane": "step5",
+      "col": 0,
+      "type": "security",
+      "icon": "decision",
       "label": "기업 주식·거래량·등락률 확인",
       "sublabel": "유형 STOCK · 거래량 1,000,000주 이상 · 전일 대비 0% 초과·20% 이하 상승",
       "width": 366.4,
@@ -178,8 +214,8 @@
       ]
     },
     {
-      "id": "step4-alternate",
-      "lane": "step4",
+      "id": "step5-alternate",
+      "lane": "step5",
       "col": 1,
       "type": "security",
       "icon": "decision",
@@ -194,8 +230,8 @@
       ]
     },
     {
-      "id": "step5",
-      "lane": "step5",
+      "id": "step6",
+      "lane": "step6",
       "col": 0,
       "type": "security",
       "icon": "decision",
@@ -210,8 +246,8 @@
       ]
     },
     {
-      "id": "step5-alternate",
-      "lane": "step5",
+      "id": "step6-alternate",
+      "lane": "step6",
       "col": 1,
       "type": "security",
       "icon": "decision",
@@ -226,8 +262,8 @@
       ]
     },
     {
-      "id": "step6",
-      "lane": "step6",
+      "id": "step7",
+      "lane": "step7",
       "col": 0,
       "type": "security",
       "icon": "decision",
@@ -242,8 +278,8 @@
       ]
     },
     {
-      "id": "step6-alternate",
-      "lane": "step6",
+      "id": "step7-alternate",
+      "lane": "step7",
       "col": 1,
       "type": "security",
       "icon": "decision",
@@ -258,8 +294,8 @@
       ]
     },
     {
-      "id": "step7",
-      "lane": "step7",
+      "id": "step8",
+      "lane": "step8",
       "col": 0,
       "type": "backend",
       "icon": "active",
@@ -274,14 +310,14 @@
       ]
     },
     {
-      "id": "step8",
-      "lane": "step8",
+      "id": "step9",
+      "lane": "step9",
       "col": 0,
       "type": "security",
       "icon": "decision",
-      "label": "기존 보유 종목 제외",
-      "sublabel": "보유 종목 추가 매수 금지 · 중복 후보 재검사",
-      "width": 240,
+      "label": "전략별 보유 종목 제외",
+      "sublabel": "A 재진입 허용 · B는 이번 세션에서 손절한 종목도 제외",
+      "width": 270.4,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",
@@ -290,8 +326,8 @@
       ]
     },
     {
-      "id": "step8-alternate",
-      "lane": "step8",
+      "id": "step9-alternate",
+      "lane": "step9",
       "col": 1,
       "type": "security",
       "icon": "decision",
@@ -306,8 +342,8 @@
       ]
     },
     {
-      "id": "step9",
-      "lane": "step9",
+      "id": "step10",
+      "lane": "step10",
       "col": 0,
       "type": "backend",
       "icon": "active",
@@ -322,8 +358,8 @@
       ]
     },
     {
-      "id": "step10",
-      "lane": "step10",
+      "id": "step11",
+      "lane": "step11",
       "col": 0,
       "type": "backend",
       "icon": "active",
@@ -413,15 +449,15 @@
     },
     {
       "from": "step7",
+      "to": "step7-alternate",
+      "role": "branch",
+      "variant": "security"
+    },
+    {
+      "from": "step7",
       "to": "step8",
       "fromSide": "bottom",
       "toSide": "top"
-    },
-    {
-      "from": "step8",
-      "to": "step8-alternate",
-      "role": "branch",
-      "variant": "security"
     },
     {
       "from": "step8",
@@ -431,7 +467,19 @@
     },
     {
       "from": "step9",
+      "to": "step9-alternate",
+      "role": "branch",
+      "variant": "security"
+    },
+    {
+      "from": "step9",
       "to": "step10",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "step10",
+      "to": "step11",
       "fromSide": "bottom",
       "toSide": "top"
     }
@@ -446,6 +494,7 @@
     "step7",
     "step8",
     "step9",
-    "step10"
+    "step10",
+    "step11"
   ]
 }
