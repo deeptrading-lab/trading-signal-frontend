@@ -4,11 +4,11 @@
  * Next 16: `middleware` 파일 컨벤션이 `proxy` 로 리네임됨(동작·Edge 런타임 동일).
  * 파일명 `proxy.ts` + named export `proxy` + `config` matcher 유지.
  *
- * PRD `user-login-auth` §3.6 / AC-4·5·15 (비밀번호 로그인 폐지 — Google 전용):
+ * PRD `user-login-auth` §3.6 / AC-4·5·15 (일반 회원 Google 로그인):
  *   - 게이트 활성 조건: **OAuth(Google) 구성**. 미설정이면 통과(앱 공개, dev 무마찰).
  *     `NODE_ENV==="production"` + 미설정이면 경고 로그 1회(모듈 로드 시점, 요청마다 스팸 금지).
- *   - 세션 쿠키(`app_auth`) 를 `verifySession`(HMAC + exp + v=2) 으로 검증. 유효하면 통과.
- *     ⚠️ 판정은 boolean `verifySession` 만 — **네트워크 I/O·role 조회 0**(AC-15). 신원 세션(v=2)만
+ *   - 세션 쿠키(`app_auth`) 를 `readSession`(HMAC + exp + v=2) 으로 검증. 검토자는 조회 범위도 확인.
+ *     ⚠️ 서명된 신원에서 검토자 여부 확인 — **네트워크 I/O·role 조회 0**(AC-15). 신원 세션(v=2)만
  *     유효(과거 비밀번호 v=1 세션은 거부 → 재로그인 강제). role 방어는 각 라우트가 담당.
  *   - 미인증 분기:
  *       · 페이지 → `/login?next=<원경로>` 307 리다이렉트(next 는 same-origin 절대경로만, open-redirect 차단).
@@ -21,7 +21,8 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { verifySession } from "@/lib/auth/session";
+import { canReview, isReviewer } from "@/lib/auth/reviewer";
+import { readSession } from "@/lib/auth/session";
 import { SESSION_COOKIE_NAME } from "@/lib/auth/constants";
 
 /**
@@ -164,10 +165,15 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // 세션 쿠키 검증(HMAC + exp). 유효하면 통과.
+  // 세션 쿠키 검증(HMAC + exp). 검토자는 조회 범위도 확인.
   const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const valid = await verifySession(token);
-  if (valid) {
+  const identity = await readSession(token);
+  if (identity) {
+    if (isReviewer(identity) && !canReview(request.method, request.nextUrl)) {
+      return isApiRequest(pathname) || request.method !== "GET"
+        ? NextResponse.json({ error: "read_only" }, { status: 403, headers: { "Cache-Control": "no-store" } })
+        : NextResponse.redirect(new URL("/", request.url), 307);
+    }
     return NextResponse.next();
   }
 

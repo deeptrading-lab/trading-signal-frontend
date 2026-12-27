@@ -1,7 +1,7 @@
 /**
- * `/login` — 로그인 화면(Google 로그인 전용).
+ * `/login` — 로그인 화면(Google 로그인과 검토용 이메일 로그인).
  *
- * PRD `user-login-auth` §3.4 (비밀번호 로그인 폐지):
+ * PRD `user-login-auth` §3.4 (일반 사용자 Google 로그인):
  *   - 라우트 그룹 `(main)` **밖** — 글로벌 셸(Sidebar/Header/BottomNav)을 상속하지 않는 풀스크린 폼.
  *   - 서버 컴포넌트가 `process.env` 로 OAuth 구성 여부를 계산해 `LoginForm` 에 **boolean flag 만** 넘긴다
  *     (secret 값은 클라이언트로 넘기지 않는다 — AC-17): `googleEnabled` = OAuth 3종 모두 존재.
