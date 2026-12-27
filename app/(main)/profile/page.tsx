@@ -18,6 +18,8 @@
 
 import { cookies } from "next/headers";
 import { ProfilePage } from "@/components/profile/ProfilePage";
+import { isReviewer } from "@/lib/auth/reviewer";
+import { REVIEW_COPY } from "@/lib/copy/auth/login";
 import { readSession } from "@/lib/auth/session";
 import { SESSION_COOKIE_NAME } from "@/lib/auth/constants";
 import { isAtLeast } from "@/lib/auth/roles";
@@ -49,13 +51,14 @@ export default async function ProfileRoutePage() {
   const identity = await readSession(token);
 
   // DB 조회 실패는 페이지를 막지 않는다 — 세션 값만으로 축약 프로필(fail-soft).
-  const stored = identity?.sub
+  const stored = identity?.sub && !isReviewer(identity)
     ? await getProfileBySub(identity.sub).catch(() => null)
     : null;
   const profile: Profile = identity?.sub
     ? (stored ?? {
         ...GUEST_PROFILE,
         sub: identity.sub,
+        displayName: isReviewer(identity) ? REVIEW_COPY.name : null,
         email: identity.email ?? GUEST_PROFILE.email,
         role: identity.role ?? "user",
       })

@@ -15,6 +15,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { isReviewer } from "@/lib/auth/reviewer";
 import { readSession } from "@/lib/auth/session";
 import { SESSION_COOKIE_NAME } from "@/lib/auth/constants";
 import { resolveLiveIdentity } from "@/lib/server/auth/liveRole";
@@ -23,6 +24,10 @@ export async function GET(request: NextRequest) {
   const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
   const identity = await readSession(token);
   // 승인 상태가 approved 일 때만 등급을 노출한다 — pending(승인취소)은 권한 UI 를 닫는다.
+  if (isReviewer(identity)) {
+    return NextResponse.json({ authenticated: true, email: identity?.email, role: "user", reviewer: true },
+      { headers: { "Cache-Control": "no-store" } });
+  }
   const live = await resolveLiveIdentity(identity);
   const role = live && live.status === "approved" ? live.role : null;
   return NextResponse.json(

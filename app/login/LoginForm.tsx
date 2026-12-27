@@ -1,7 +1,7 @@
 /**
- * 로그인 폼 — `/login`(Google 로그인 전용)의 인터랙티브 셸.
+ * 로그인 폼 — `/login`(Google 로그인과 검토용 이메일 로그인)의 인터랙티브 셸.
  *
- * PRD `user-login-auth` §3.4 (비밀번호 로그인 폐지):
+ * PRD `user-login-auth` §3.4 (일반 사용자 Google 로그인):
  *   - **Google 로그인** = `<a href="/api/auth/google/start?next=…">`(리다이렉트 플로우 — 클라이언트 `fetch` 0).
  *     서버가 code 를 교환한다(BFF).
  *   - 콜백/시작 라우트의 `?error=<code>` 는 코드별 친화 한글 안내로 상단 알림(`loginOAuthErrorMessage`).
@@ -18,6 +18,7 @@ import {
   LOGIN_GATE_DISABLED_NOTICE,
   LOGIN_GO_HOME,
   LOGIN_GOOGLE_CTA,
+  REVIEW_COPY,
   LOGIN_SUBTITLE_GOOGLE,
   loginOAuthErrorMessage,
 } from "@/lib/copy/auth/login";
@@ -65,6 +66,21 @@ export function LoginForm({ googleEnabled }: { googleEnabled: boolean }) {
           >
             {LOGIN_GOOGLE_CTA}
           </a>
+          <form action="/api/auth/reviewer" method="post" className="flex flex-col gap-md border-t border-border-line pt-lg">
+            <h2 className="text-body-md font-semibold">{REVIEW_COPY.title}</h2>
+            <label className="flex flex-col gap-xs text-body-sm">
+              {REVIEW_COPY.email}
+              <input type="email" name="email" autoComplete="username" required maxLength={254}
+                className="input text-base" />
+            </label>
+            <label className="flex flex-col gap-xs text-body-sm">
+              {REVIEW_COPY.password}
+              <input type="password" name="password" autoComplete="current-password" required maxLength={128}
+                className="input text-base" />
+            </label>
+            <button type="submit" className="button-primary">{REVIEW_COPY.submit}</button>
+            <p className="text-body-sm text-text-muted">{REVIEW_COPY.hint}</p>
+          </form>
         </div>
       ) : (
         // OAuth 미구성 = 게이트 비활성(앱 공개) — 정상 흐름 아님, 방어적 안내.

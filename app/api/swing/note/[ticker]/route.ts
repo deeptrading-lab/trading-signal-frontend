@@ -7,6 +7,9 @@
  * ⚠️ 판정(swing_judgments)은 읽지도 쓰지도 않는다 — 노트는 판정과 무관한 별도 저장소.
  */
 
+import { isReviewer } from "@/lib/auth/reviewer";
+import { readSession } from "@/lib/auth/session";
+import { SESSION_COOKIE_NAME } from "@/lib/auth/constants";
 import { NextRequest, NextResponse } from "next/server";
 import { getMarketByTicker, getSymbolName } from "@/lib/api/kis/search";
 import { requireProdSessionApi, sessionEmail } from "@/lib/server/auth/apiGuard";
@@ -28,13 +31,14 @@ async function tickerOf(ctx: { params: Promise<{ ticker: string }> }): Promise<s
   return /^\d{6}$/.test(ticker) && getMarketByTicker(ticker) ? ticker : null;
 }
 
-export async function GET(_request: NextRequest, ctx: { params: Promise<{ ticker: string }> }) {
+export async function GET(request: NextRequest, ctx: { params: Promise<{ ticker: string }> }) {
   const ticker = await tickerOf(ctx);
   if (!ticker) return NextResponse.json({ error: NOT_SUPPORTED }, { status: 404 });
   if (!isSwingNoteStoreConfigured()) return NextResponse.json({ error: UNAVAILABLE }, { status: 503 });
   try {
     const note = await getLatestSwingNote(ticker);
-    const body: SwingNoteResponse = { note, canRequest: reusableNote(note, Date.now()) === null };
+    const reviewer = isReviewer(await readSession(request.cookies.get(SESSION_COOKIE_NAME)?.value));
+    const body: SwingNoteResponse = { note, canRequest: !reviewer && reusableNote(note, Date.now()) === null };
     return NextResponse.json(body, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     log.warn(`노트 조회 실패 ${ticker}`, error);
