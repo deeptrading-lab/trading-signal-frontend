@@ -94,30 +94,6 @@ export const queryConfig = {
       staleTime: 1 * DAY,
       gcTime: 1 * HOUR,
     },
-    /**
-     * AI 분석 토큰 사용량 집계 — 로컬 분석 실행 시에만 누적되는 이력. 수동 새로고침 + 짧은 stale.
-     * 자주 바뀌지 않으나 분석 1회 후 바로 반영되도록 60s.
-     */
-    agentUsage: {
-      staleTime: 60 * SECOND,
-      gcTime: 5 * MINUTE,
-    },
-    /**
-     * A/B 토큰 최적화 리포트 — 실험 실행 후 수동 새로고침으로 확인하는 운영자 뷰.
-     * usage 와 동일하게 짧은 stale 을 둬 방금 끝난 run 이 빠르게 반영되게 한다.
-     */
-    abHarnessReport: {
-      staleTime: 60 * SECOND,
-      gcTime: 5 * MINUTE,
-    },
-    /**
-     * AI 분석 결론 카드 목록 — 로컬 분석 실행 시에만 갱신되는 공유 결론. 실시간성 낮아 staleTime 60s,
-     * 분석 1회 후 재진입 시 바로 반영. agentUsage 와 동일 정책.
-     */
-    aiDecisions: {
-      staleTime: 60 * SECOND,
-      gcTime: 5 * MINUTE,
-    },
   },
   /**
    * 수급(외국인/기관 순매수) 도메인 TTL.
@@ -158,17 +134,9 @@ export const queryConfig = {
    * 도메인 어댑터 TTL.
    * 화면 전환 후속 PR 진입 시 동일 TTL 참조.
    *
-   * - profile.holdings — 보유 종목 multi-price. stock.price 와 동일 실시간성 우선.
-   *   (home-market-redesign PR1 — dashboard.holdings → profile.holdings 이전.)
    * - market.indices — 시장 지수. 종목 현재가와 동등하게 짧은 TTL.
    * - watchlist.list — 관심종목 multi-price. stock.price 와 동등.
    */
-  profile: {
-    holdings: {
-      staleTime: 30 * SECOND, // perf: stock.price 와 동일 tier — 10s→30s 정합 상향.
-      gcTime: 5 * MINUTE,
-    },
-  },
   market: {
     /**
      * 시장 지수 — 실시간성 요구 낮음. KIS `inquire-index-price` rate limit 보호 위해
@@ -248,28 +216,33 @@ export const queryConfig = {
       gcTime: 5 * MINUTE,
     },
   },
-  scorecard: {
-    /**
-     * AI 판정 적중률 집계 — cron 이 하루 1회 채점하므로 장중 재호출 무의미. 내부 운영자 뷰라
-     * 실시간성 낮음 → staleTime 5분 + 수동 새로고침(PRD `signal-scorecard` §3-3-B).
-     */
-    summary: {
+  swing: {
+    /** 스윙 체크 스크리너 — 하루 1회(07:20 KST) 갱신. 서버 응답도 private max-age=60. */
+    screener: {
       staleTime: 5 * MINUTE,
       gcTime: 30 * MINUTE,
     },
-    /**
-     * 신뢰도 캘리브레이션 — 채점 누적 통계라 변동 느림. 판정 카드에 곁들이는 보조 정보라
-     * 실시간성 불요 → summary 와 동일 정책(staleTime 5분). PRD `scorecard-feedback` §(가).
-     */
-    calibration: {
-      staleTime: 5 * MINUTE,
+    /** 종목 스윙 체크 — 전 거래일 종가 기준이라 장중에도 바뀌지 않는다(서버 KV 36시간 캐시). */
+    judgment: {
+      staleTime: 10 * MINUTE,
       gcTime: 30 * MINUTE,
+    },
+    /** AI 노트 — 처리 중엔 훅이 따로 폴링(pollMs), 완료 후엔 사용자가 다시 요청할 때만 바뀐다. */
+    note: {
+      staleTime: 1 * MINUTE,
+      gcTime: 30 * MINUTE,
+      pollMs: 10 * SECOND,
+    },
+    /** 운영자 전진 관찰 — 하루 1회 바뀐다(서버 KV 12시간 캐시). */
+    forward: {
+      staleTime: 30 * MINUTE,
+      gcTime: 60 * MINUTE,
     },
   },
   intraday: {
     /**
      * 틱 자가채점 라벨 집계 — 라벨링 실행/세션 완료 시에만 변한다. 실행 후 invalidate 가
-     * 갱신을 담당하므로 staleTime 은 넉넉히(scorecard summary 와 동일 정책).
+     * 갱신을 담당하므로 staleTime 은 넉넉히(5분).
      */
     tickLabelSummary: {
       staleTime: 5 * MINUTE,
@@ -285,6 +258,26 @@ export const queryConfig = {
     session: {
       staleTime: 30 * SECOND,
       gcTime: 5 * MINUTE,
+    },
+    /**
+     * 장중 세션 목록 폴링 주기 — 새 세션(오토파일럿 스윕·타 서버·봇)이 화면에 뜨기까지의 지연 상한.
+     * 판단 자체가 5분 주기라 30초면 체감 지연이 없다.
+     */
+    sessionsPollMs: 30 * SECOND,
+    /**
+     * 장외·주말 세션 목록 폴링 주기 — **끄지 않는다**. 프리마켓 세션 생성·15:40 자동 완료·크로스데이
+     * 스윕이 이 시간대에도 상태를 바꾸고, 끄면 그 시간대엔 "새로고침해야 보임"이 그대로 남는다.
+     */
+    sessionsIdlePollMs: 2 * MINUTE,
+    /** 장중 세션 상세(판단·체결) 폴링 주기 — 종료 세션은 폴링하지 않는다. */
+    sessionPollMs: 30 * SECOND,
+    /**
+     * 과거 내역 페이지 — 이미 끝난 세션 원장이라 장중 재검증이 무의미하다. 페이지를 누적하는
+     * 무한 쿼리라 재요청 억제(staleTime)·캐시 보존(gcTime) 둘 다 길게 잡는다.
+     */
+    sessionHistory: {
+      staleTime: 5 * MINUTE,
+      gcTime: 30 * MINUTE,
     },
     /** 오토파일럿 런 — 스윕이 10분 주기라 30s 신선도면 슬롯·로그가 늦지 않게 보인다. */
     autopilot: {

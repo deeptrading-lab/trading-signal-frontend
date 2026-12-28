@@ -14,7 +14,7 @@
 import {
   House,
   BarChart2,
-  Compass,
+  ListChecks,
   Star,
   User,
   Zap,
@@ -24,7 +24,7 @@ import {
 
 import {
   NAV_MENU_HOME,
-  NAV_MENU_ANALYZE,
+  NAV_MENU_SWING,
   NAV_MENU_STOCK,
   NAV_MENU_INTRADAY,
   NAV_MENU_PROGRAM,
@@ -32,7 +32,7 @@ import {
   NAV_MENU_WATCHLIST,
   NAV_MENU_PROFILE,
   NAV_MENU_HOME_SHORT,
-  NAV_MENU_ANALYZE_SHORT,
+  NAV_MENU_SWING_SHORT,
   NAV_MENU_STOCK_SHORT,
   NAV_MENU_INTRADAY_SHORT,
   NAV_MENU_WATCHLIST_SHORT,
@@ -61,10 +61,9 @@ export const NAV_ITEMS: NavItem[] = [
   { path: "/", label: NAV_MENU_HOME, shortLabel: NAV_MENU_HOME_SHORT, icon: House },
   { path: "/watchlist", label: NAV_MENU_WATCHLIST, shortLabel: NAV_MENU_WATCHLIST_SHORT, icon: Star },
   { path: "/stock", label: NAV_MENU_STOCK, shortLabel: NAV_MENU_STOCK_SHORT, icon: BarChart2 },
-  // AI 분석 — 일반 유저 전체 공개(analyze-open-access). 판정 카드가 사용자 대면 가치라 개방하되,
-  // 운영정보는 지면 안에서 격리: 토큰 사용량 탭은 prod 숨김(AnalyzeTabsContainer IS_PROD)·
-  // 카드 삭제는 superadmin(AIDecisionCardMenu)·usage API 는 admin 가드 유지.
-  { path: "/analyze", label: NAV_MENU_ANALYZE, shortLabel: NAV_MENU_ANALYZE_SHORT, icon: Compass },
+  // 스윙 체크 — 규칙서 swing-v1 결정론 판정 스크리너(PRD swing-judgment PR-3). 기존 "AI 분석"(/analyze)
+  // 자리를 대체한다. 옛 /analyze 는 PR-5 에서 /swing 으로 리다이렉트.
+  { path: "/swing", label: NAV_MENU_SWING, shortLabel: NAV_MENU_SWING_SHORT, icon: ListChecks },
   // 단타 워치 — 로컬은 전체, prod 는 admin 이상만(localOnly). 마이페이지 바로 위 고정.
   { path: "/intraday", label: NAV_MENU_INTRADAY, shortLabel: NAV_MENU_INTRADAY_SHORT, icon: Zap, localOnly: true },
   { path: "/program-trading", label: NAV_MENU_PROGRAM, shortLabel: NAV_MENU_PROGRAM_SHORT, icon: Bot, localOnly: true },

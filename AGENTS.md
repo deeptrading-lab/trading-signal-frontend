@@ -9,7 +9,8 @@
 - 데이터 페칭: TanStack Query v5 + axios (BFF 경유)
 - 배포: Vercel
 - BFF: Next.js route handler (`app/api/**/route.ts`) — 브라우저는 FastAPI를 직접 호출하지 않는다
-- 분석 엔진: `trading-signal-engine` 의 FastAPI
+- 분석 엔진: `trading-signal-engine` 의 FastAPI (workbench 한정)
+- 종목 스윙 판정: `lib/swing` 결정론 규칙서 엔진(PRD `swing-judgment`) — 규칙은 사람이 `rulebook.ts` 에 정하고 판정은 코드가 한다. 판정은 FastAPI·LLM 미사용. AI 는 종목 뉴스·공시 정리(노트, 사용자 요청 시 로컬 워커)만 하고 판정 저장소에 쓰지 않는다
 - DB 예정: Supabase. MVP 현재 단계에서는 DB를 붙이지 않는다.
 
 ## 작업 원칙
@@ -79,7 +80,7 @@ main 반영 + 브랜치 정리
 
 ## 호출 구조 (도메인 공통 패턴)
 
-라우트는 `app/(main)/` 그룹 아래 도메인별로 나뉜다 (`home`·`market`·`stock`·`profile`·`watchlist`·`dashboard`·`analyze`). 각 도메인은 아래 동일 계층을 따른다.
+라우트는 `app/(main)/` 그룹 아래 도메인별로 나뉜다 (`home`·`market`·`stock`·`profile`·`watchlist`·`swing`·`intraday`). 각 도메인은 아래 동일 계층을 따른다.
 
 ```text
 Browser
@@ -94,15 +95,15 @@ Next.js route handler (app/api/**/route.ts) ← BFF 계층
 trading-signal-engine FastAPI / 외부 데이터 소스
 ```
 
-- 예: `workbench` 도메인은 `app/(main)/analyze/page.tsx` → `hooks/workbench/*` → `lib/api/workbench/*` → `app/api/workbench/analyze/route.ts` → FastAPI `analyze_workbench()`.
+- 예: `swing` 도메인은 `app/(main)/swing/page.tsx` → `hooks/swing/*` → `lib/api/swing/*` → `app/api/swing/screener/route.ts` → Supabase `swing_judgments`(크론이 저장한 결정론 판정).
 - 시세·공시 도메인(`market`·`stock`·`disclosure`)은 FastAPI 대신 외부 API(KIS·OpenDART·CoinGecko)를 route handler 가 프록시한다.
 
 ## 도메인·폴더 표준
 
 ```text
 app/                  Next.js App Router 진입 (layout/providers + api/ BFF + login 등)
-app/(main)/<route>/   라우트 그룹 + 도메인별 page (home·market·stock·profile·watchlist·dashboard·analyze)
-components/<domain>/   화면별 컴포넌트 (home·market·profile·watchlist·dashboard·workbench 등)
+app/(main)/<route>/   라우트 그룹 + 도메인별 page (home·market·stock·profile·watchlist·swing·intraday)
+components/<domain>/   화면별 컴포넌트 (home·market·profile·watchlist·swing·intraday·workbench 등)
 components/layout/     재사용 layout 컴포넌트 (Sidebar·BottomNav·HeaderMarketTicker 등)
 components/ui/         (예정) 도메인 무관 원자 컴포넌트
 hooks/<domain>/        도메인 커스텀훅 (auth·disclosure·market·profile·stock·watchlist·workbench)
@@ -117,6 +118,7 @@ lib/mock/<domain>/     로컬/폴백용 목 데이터
 lib/query/             TanStack Query 인프라 (클라이언트 설정 등)
 lib/utils/             도메인 무관 헬퍼 (cn, formatMoney, formatPct 등)
 lib/server/            route handler(BFF) 서버 전용 유틸 (withTimeout·delay·jsonWithDataSource 등)
+lib/swing/             스윙 판정 순수 엔진(규칙서·피처·판정·감사) — 오프라인 감사(scripts/swing)와 라이브(lib/server/swing·app/api/swing) 공용
 ```
 
 ## 프로그램 자동매매 기준 다이어그램 유지

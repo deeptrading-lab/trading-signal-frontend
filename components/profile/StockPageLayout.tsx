@@ -15,23 +15,22 @@
 
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { StockHeader } from "./StockHeader";
-import { AiVerdictStrip } from "./AiVerdictStrip";
 import { StockChartSkeleton } from "./StockChartSkeleton";
 import { SignalSummary } from "./SignalSummary";
 import { CompanyOverview } from "./CompanyOverview";
 import { DisclosureList } from "./DisclosureList";
 import { StockInvestorTrend } from "./StockInvestorTrend";
 import { StockDepthSection } from "@/components/stock/StockDepthSection";
+import { SwingSummaryCard } from "@/components/swing/SwingSummaryCard";
 import { useMediaQuery } from "@/hooks/utils/useMediaQuery";
 import { PEEK_DOCK_QUERY } from "@/hooks/stock/peekProvider";
-import { useAIAnalysisContext } from "@/hooks/stock/aiAnalysisProvider";
-import { useQueryAIDecision } from "@/hooks/stock/useQueryAIDecision";
 import { useChartOptions } from "@/hooks/stock/useChartOptions";
-import { deriveAiVerdictLevels } from "@/lib/utils/aiVerdictLevels";
 import { isUsTicker } from "@/lib/utils/isUsTicker";
+import { roundToKrxTick } from "@/lib/utils/krxTick";
+import { useQuerySwingJudgment } from "@/hooks/swing/useQuerySwingJudgment";
 import { STOCK_DETAIL_TIERING_NOTE } from "@/lib/copy/profile/stockDetail";
 import {
   DEFAULT_CHART_TYPE,
@@ -84,9 +83,6 @@ function measureDepthDockWidth(): number {
 }
 
 export function StockPageLayout({ ticker }: { ticker: string }) {
-  const { openFor } = useAIAnalysisContext();
-  const openAIAnalysis = () => openFor(ticker);
-
   // 차트 컨트롤 상태 — 부모가 소유해 StockDailyChart 를 controlled 로 두고 값(라인/캔들·봉·간격·기간)을 보존.
   const [interval, setChartInterval] = useState<MainInterval>(DEFAULT_INTERVAL);
   const [days, setDays] = useState<number>(DEFAULT_DAYS); // 일/주/월봉 보기 범위
@@ -96,32 +92,18 @@ export function StockPageLayout({ ticker }: { ticker: string }) {
   // 오버레이 옵션(이평선·매물대·볼린저·VWAP·거래량 이평) — 이평선만 기본 ON, 드롭다운 체크박스로 토글. localStorage 지속.
   const { options: chartOptions, toggle: toggleChartOption } = useChartOptions();
 
-  // AI 판정 차트 오버레이 — 저장된 종합분석 결론에서 목표/재진입·손절 레벨 파생(base_price 없으면 null).
-  const { data: aiDecisionData } = useQueryAIDecision(ticker);
-  const savedDecision = aiDecisionData?.decision?.decision ?? null;
-  const aiLevels = useMemo(
-    () => (savedDecision ? deriveAiVerdictLevels(savedDecision) : null),
-    [savedDecision],
-  );
-  // 오버레이 표시 여부 — "차트보기"(?ai=1)로 진입하면 자동 ON, 그냥 검색이면 OFF(토글로 켬).
-  // 마운트 시 URL 을 1회 읽어 초기화(useSearchParams Suspense 요구 회피, 클라 전용).
-  const [showAiLevels, setShowAiLevels] = useState(false);
-  useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("ai") === "1") setShowAiLevels(true);
-  }, []);
-  // 토글 ↔ URL(?ai=1) 동기화 — "차트보기"로 진입하든 수동 토글이든 표시 상태가 URL 에 일관되게 반영돼
-  //   새로고침·공유·뒤로가기에서 보존된다. history.replaceState 로 소프트 갱신(Next 재페치·스크롤 없음).
-  const handleToggleAi = (next: boolean) => {
-    setShowAiLevels(next);
-    const url = new URL(window.location.href);
-    if (next) url.searchParams.set("ai", "1");
-    else url.searchParams.delete("ai");
-    window.history.replaceState(null, "", url);
-  };
-
   // 미국 종목 — 회사개요·공시·수급은 KR 전용 소스(DART·KIS)라 데이터가 없다. 해당 섹션을 숨긴다
   // (us-stock-support Q6: 뱃지·"미지원" 안내 없이 완전 숨김). 시세·차트·호가·체결·시그널은 Toss 로 동작.
   const isUs = isUsTicker(ticker);
+  // 스윙 체크 참고 지지·저항 — 카드와 같은 쿼리(캐시 공유). 미국 종목은 미지원이라 요청 안 함.
+  const { data: swing } = useQuerySwingJudgment(ticker, !isUs);
+  const swingPlan = swing?.judgment.plan ?? null;
+  const swingLevels = swingPlan
+    ? {
+        support: swingPlan.support === null ? null : roundToKrxTick(swingPlan.support),
+        resistance: swingPlan.resistance === null ? null : roundToKrxTick(swingPlan.resistance),
+      }
+    : null;
 
   // 초광폭(콘텐츠 우측 여백이 큼) — 호가·체결강도를 차트 우측에 도크로 띄운다(그 미만은 차트 아래 2단).
   const isUltraWide = useMediaQuery(PEEK_DOCK_QUERY);
@@ -158,26 +140,11 @@ export function StockPageLayout({ ticker }: { ticker: string }) {
   return (
     <div className="flex flex-col">
       {/* ── 항시(T4): 시세 헤더 ── */}
-      <StockHeader ticker={ticker} onAIAnalysis={openAIAnalysis} />
+      <StockHeader ticker={ticker} />
 
       {/* ── 항시: 가격 차트 — 초광폭이면 우측 여백에 호가·체결강도 도크를 절대배치로 띄운다. ── */}
       <div className="relative mt-lg border-t border-border-line pt-lg">
-        {/* AI 판정 스트립 — 저장 결론 있을 때만. 판정 배지 + 레벨 오버레이 토글. */}
-        {aiLevels && savedDecision ? (
-          <AiVerdictStrip
-            levels={aiLevels}
-            decision={savedDecision}
-            show={showAiLevels}
-            onToggle={handleToggleAi}
-          />
-        ) : null}
-        <StockDailyChart
-          ticker={ticker}
-          {...chartControls}
-          aiLevels={aiLevels}
-          showAiLevels={showAiLevels}
-          allowMinute={!isUs}
-        />
+        <StockDailyChart ticker={ticker} {...chartControls} allowMinute={!isUs} swingLevels={swingLevels} />
         {isUltraWide ? (
           // 콘텐츠 우측 끝(left-full) + gap 앵커, 폭은 실측(우측 여백에 맞춤). 차트와 함께 스크롤.
           <aside
@@ -196,9 +163,15 @@ export function StockPageLayout({ ticker }: { ticker: string }) {
         </div>
       ) : null}
 
-      {/* ── 항시: 컴팩트 시그널 요약(플랫) — 시맨틱 <section> 은 자식(SignalSummary)이 소유 ── */}
+      {/* ── 항시: 국내 = 스윙 체크(규칙서 결정론 판정, swing-judgment PR-3) / 미국 = 기존 4축 시그널 요약.
+       *  시맨틱 <section> 은 자식이 소유 ── */}
       <div className="mt-lg border-t border-border-line pt-lg">
-        <SignalSummary ticker={ticker} />
+        {/* 스윙 체크 미지원 국내 종목(ETF·ETN 등, 404)은 미국과 같이 기존 요약으로 대체. */}
+        {isUs ? (
+          <SignalSummary ticker={ticker} />
+        ) : (
+          <SwingSummaryCard ticker={ticker} fallback={<SignalSummary ticker={ticker} />} />
+        )}
       </div>
 
       {/* ── 온디맨드(T4): 회사개요·최근공시·수급 — KR 전용 소스라 미국 종목에선 숨김 ── */}

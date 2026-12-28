@@ -19,6 +19,8 @@
 
 import type { FluctuationDirection } from "@/lib/types/market/fluctuation";
 import type { VolumeRankBy } from "@/lib/types/market/volumeRank";
+import type { SwingMarket } from "@/lib/swing/rulebook";
+import type { SwingScreenerFilter, SwingScreenerSort } from "@/lib/types/swing/api";
 
 function normalizeTickers(tickers: readonly string[]): string {
   return tickers.slice().sort().join(",");
@@ -56,18 +58,8 @@ export const queryKeys = {
     investors: (ticker: string) => ["stock", "investors", ticker] as const,
     /** 종목 "회사 소개"(자유 텍스트, 외부 출처) — 거의 변하지 않는 정적 정보. */
     description: (ticker: string) => ["stock", "description", ticker] as const,
-    /** 로컬 AI CLI(claude·codex) 가용성 — AI 분석 진입 화면이 참조. 종목 무관 단일 키. */
+    /** 로컬 AI CLI(claude·codex) 가용성 — 단타 AI 판단이 참조. 종목 무관 단일 키. */
     aiProviders: ["stock", "ai-providers"] as const,
-    /** 종목별 저장된 최신 AI 분석 결론 — Supabase 공유 저장소 BFF. */
-    aiDecision: (ticker: string) => ["stock", "ai-decision", ticker] as const,
-    /** 저장된 AI 분석 결론 전체 목록(최신순) + 카드별 토큰 — 분석 결과 화면. 종목 무관 단일 키. */
-    aiDecisions: ["stock", "ai-decisions"] as const,
-    /** AI 분석 에이전트별 토큰 사용량 집계 — Supabase 이력 BFF. 종목 무관 단일 키. */
-    agentUsage: ["stock", "ai-agent-usage"] as const,
-    /** A/B 토큰 최적화 리포트 — session 단위 비교. */
-    abHarnessReport: (session: string) => ["stock", "ab-harness-report", session] as const,
-    /** 로컬 분석 워커 온라인/처리 상태 — prod 처리 중 뱃지(S7) 폴링. 종목 무관 단일 키. */
-    workerStatus: ["stock", "ai-worker-status"] as const,
   },
   flow: {
     /** 시장 전체 외국인/기관 순매수 Top10(수급 표면 A) — 당일/7일누적 모드별 분리 캐시. */
@@ -77,10 +69,6 @@ export const queryKeys = {
     company: (ticker: string) => ["disclosure", "company", ticker] as const,
     list: (ticker: string, count: number) =>
       ["disclosure", "list", ticker, count] as const,
-  },
-  profile: {
-    holdings: (tickers: readonly string[]) =>
-      ["profile", "holdings", normalizeTickers(tickers)] as const,
   },
   market: {
     indices: (codes: readonly string[]) =>
@@ -115,11 +103,16 @@ export const queryKeys = {
     info: (tickers: readonly string[]) =>
       ["watchlist", "info", normalizeTickers(tickers)] as const,
   },
-  scorecard: {
-    /** AI 판정 적중률 집계 — Supabase signal_scorecard BFF. 인자 없는 단일 키. */
-    summary: ["scorecard", "summary"] as const,
-    /** confidence 버킷별 실측 보정값(scorecard-feedback (가)). 인자 없는 단일 키. */
-    calibration: ["scorecard", "calibration"] as const,
+  swing: {
+    /** 스윙 체크 스크리너 목록 — 필터·시장별(거래일은 서버가 최신으로 정한다). */
+    screener: (filter: SwingScreenerFilter, market: SwingMarket | null, sort: SwingScreenerSort = "adv") =>
+      ["swing", "screener", filter, market ?? "ALL", sort] as const,
+    /** 종목 스윙 체크 상세. */
+    judgment: (ticker: string) => ["swing", "judgment", ticker] as const,
+    /** 종목 AI 노트(뉴스·공시 정리) — 판정과 별개. */
+    note: (ticker: string) => ["swing", "note", ticker] as const,
+    /** 운영자 전진 관찰(사후 성적) — 인자 없는 단일 키. */
+    forward: ["swing", "forward"] as const,
   },
   intraday: {
     /** 틱 자가채점 라벨 집계(캘리브레이션 패널) — 인자 없는 단일 키. */
@@ -130,6 +123,15 @@ export const queryKeys = {
     sessions: ["paper-trading", "sessions"] as const,
     /** AI 모의투자 세션 상세 — 세션별 tick/포지션/자산곡선. */
     session: (sessionId: string) => ["paper-trading", "session", sessionId] as const,
+    /**
+     * 과거 모의투자 내역(무한 페이지). 인자 없는 단일 키.
+     *
+     * ⚠️ 2번째 세그먼트를 "sessions" 로 두면 안 된다 — 세션 생성·상태 변경·오토파일럿 중지
+     * mutation 이 `paperTrading.sessions` 를 invalidate 하는데 TanStack 은 prefix 매칭이라
+     * **적재된 모든 페이지**가 그때마다 재요청된다. 별도 네임스페이스로 분리해 둔다.
+     * (목록 폴링 자체는 refetchInterval 이라 prefix 무효화를 쓰지 않는다.)
+     */
+    sessionHistory: ["paper-trading", "session-history"] as const,
     /** 단타 오토파일럿 런(자동 포트폴리오) — 이 서버 운영자의 오늘 런. 인자 없는 단일 키. */
     autopilot: ["paper-trading", "autopilot"] as const,
   },

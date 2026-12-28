@@ -4,11 +4,11 @@
  * Next 16: `middleware` 파일 컨벤션이 `proxy` 로 리네임됨(동작·Edge 런타임 동일).
  * 파일명 `proxy.ts` + named export `proxy` + `config` matcher 유지.
  *
- * PRD `user-login-auth` §3.6 / AC-4·5·15 (비밀번호 로그인 폐지 — Google 전용):
+ * PRD `user-login-auth` §3.6 / AC-4·5·15 (일반 회원 Google 로그인):
  *   - 게이트 활성 조건: **OAuth(Google) 구성**. 미설정이면 통과(앱 공개, dev 무마찰).
  *     `NODE_ENV==="production"` + 미설정이면 경고 로그 1회(모듈 로드 시점, 요청마다 스팸 금지).
- *   - 세션 쿠키(`app_auth`) 를 `verifySession`(HMAC + exp + v=2) 으로 검증. 유효하면 통과.
- *     ⚠️ 판정은 boolean `verifySession` 만 — **네트워크 I/O·role 조회 0**(AC-15). 신원 세션(v=2)만
+ *   - 세션 쿠키(`app_auth`) 를 `readSession`(HMAC + exp + v=2) 으로 검증. 검토자는 조회 범위도 확인.
+ *     ⚠️ 서명된 신원에서 검토자 여부 확인 — **네트워크 I/O·role 조회 0**(AC-15). 신원 세션(v=2)만
  *     유효(과거 비밀번호 v=1 세션은 거부 → 재로그인 강제). role 방어는 각 라우트가 담당.
  *   - 미인증 분기:
  *       · 페이지 → `/login?next=<원경로>` 307 리다이렉트(next 는 same-origin 절대경로만, open-redirect 차단).
@@ -21,10 +21,11 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { verifySession } from "@/lib/auth/session";
-import { allowsLocalProgram } from "@/lib/server/programTrading/localRequest";
+import { canReview, isReviewer } from "@/lib/auth/reviewer";
+import { readSession } from "@/lib/auth/session";
 import { SESSION_COOKIE_NAME } from "@/lib/auth/constants";
 import { programBrowserResponse } from "@/lib/auth/programBrowserResponse";
+import { allowsLocalProgram } from "@/lib/server/programTrading/localRequest";
 
 /**
  * 알려진 소셜/검색 크롤러 User-Agent 화이트리스트 (소문자, 부분일치).
@@ -98,6 +99,23 @@ function isPublicPath(pathname: string): boolean {
   return false;
 }
 
+/**
+ * Slack 봇(dev-manager-bot) 전용 우회(PRD `swing-judgment` PR-2b) — `GET /api/swing/judgment/<ticker>` 한 경로만,
+ * `Authorization: Bearer ${SWING_BOT_TOKEN}` 가 맞을 때. 토큰이 없거나 32자 미만이면 항상 false(기본 꺼짐).
+ * 다른 경로·메서드는 그대로 게이트. 비교는 길이 고정 XOR(응답 시간으로 토큰을 추측하지 못하게).
+ */
+function isSwingBotRequest(request: NextRequest, pathname: string): boolean {
+  const token = process.env.SWING_BOT_TOKEN ?? "";
+  if (token.length < 32 || request.method !== "GET") return false;
+  if (!/^\/api\/swing\/judgment\/[0-9A-Za-z]+$/.test(pathname)) return false;
+  const got = request.headers.get("authorization") ?? "";
+  const want = `Bearer ${token}`;
+  if (got.length !== want.length) return false;
+  let diff = 0;
+  for (let i = 0; i < want.length; i++) diff |= got.charCodeAt(i) ^ want.charCodeAt(i);
+  return diff === 0;
+}
+
 /** `/api/*` 요청인지(401 JSON 분기 대상). 인증 API 는 위 isPublicPath 가 이미 통과시킴. */
 function isApiRequest(pathname: string): boolean {
   return pathname.startsWith("/api/");
@@ -138,6 +156,21 @@ function isGateActive(): boolean {
 
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+
+  // 예외 화이트리스트 — 항상 통과(루프 가드 포함: /login·/api/auth/*).
+  if (isPublicPath(pathname)) {
+    return NextResponse.next();
+  }
+
+  // 검토자 조회 범위는 로컬 자동매매 예외와 OAuth 설정에 관계없이 적용한다.
+  const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const identity = await readSession(token);
+  if (isReviewer(identity) && !canReview(request.method, request.nextUrl)) {
+    return isApiRequest(pathname) || request.method !== "GET"
+      ? NextResponse.json({ error: "read_only" }, { status: 403, headers: { "Cache-Control": "no-store" } })
+      : NextResponse.redirect(new URL("/", request.url), 307);
+  }
+
   const localPaperRoute = ["/program-trading", "/program-trading/review", "/program-trading/assets", "/api/program-trading", "/api/program-trading/logs", "/api/program-trading/review", "/api/program-trading/assets", "/api/program-trading/diagram", "/api/program-trading/improvement"].includes(pathname);
   if (localPaperRoute && allowsLocalProgram(request, !["GET", "HEAD"].includes(request.method))) {
     return pathname.startsWith("/api/") ? NextResponse.next() : programBrowserResponse(request);
@@ -147,15 +180,12 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // 예외 화이트리스트 — 항상 통과(루프 가드 포함: /login·/api/auth/* 는 여기서 통과).
-  if (isPublicPath(pathname)) {
+  if (identity) {
     return NextResponse.next();
   }
 
-  // 세션 쿠키 검증(HMAC + exp). 유효하면 통과.
-  const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const valid = await verifySession(token);
-  if (valid) {
+  // Slack 봇 전용 — 스윙 판정 조회 한 경로만 Bearer 토큰으로 통과(토큰 미설정이면 꺼짐).
+  if (isSwingBotRequest(request, pathname)) {
     return NextResponse.next();
   }
 
@@ -193,18 +223,10 @@ export async function proxy(request: NextRequest) {
  * `isPublicPath` 가 공개 여부를 **정확 일치**로 단일 판정한다(= 보안 경계의 진짜 단일 진실).
  * (이전엔 matcher 가 `icon` 등 접두로 폭넓게 제외해 `/iconography` 같은 미래 경로가 게이트를
  *  통째로 건너뛸 미세 표면이 있었음 → 정확 매칭으로 전환.)
- *
- * ⚠️ SSE 스트림 라우트 `/api/stock/ai-analysis` **정확히 그 경로만** 예외로 제외한다(`$` 앵커).
- *    이 라우트는 `text/event-stream` 스트림이라 미들웨어를 거치면 Next 가 `ReadableStream` 응답을
- *    **버퍼링**해(브라우저가 완료 시점에 한꺼번에 수신) 실시간 진행 표시가 깨진다. early-return 만으론
- *    못 막고(통과 자체가 버퍼링) matcher 제외가 정답.
- *    `$` 가 없으면 `…/decision`·`…/decisions`(저장 데이터 반환) 하위 라우트까지 게이트를 벗어나므로,
- *    스트리밍 라우트 한 경로만 좁혀 제외하고 하위 GET 라우트는 그대로 게이트한다.
- *    보안 안전: 이 라우트는 로컬 전용(Vercel 환경 감지 시 503, route.ts 참조)이라 게이트 우회로 노출되는
- *    실데이터가 없다 — 미인증 호출은 401 대신 503 을 받을 뿐.
+ * (옛 AI 종합분석 SSE 경로 `/api/stock/ai-analysis` 예외는 그 파이프라인 삭제와 함께 없앴다 — swing-judgment PR-5.)
  */
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|api/stock/ai-analysis$).*)"],
+  matcher: ["/((?!_next/static|_next/image).*)"],
 };
 
 /* 프로덕션 + 게이트 비활성(OAuth 미설정) 경고 — 모듈 로드 시 1회(요청마다 스팸 금지). */

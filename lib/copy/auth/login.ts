@@ -1,7 +1,7 @@
 /**
  * `/login` 화면의 한글 카피 — `lib/copy/<domain>/` 룰(i18n 여지 분리).
  *
- * PRD `user-login-auth` §3.4 / AC-17 (비밀번호 로그인 폐지 — Google 전용):
+ * PRD `user-login-auth` §3.4 / AC-17 (일반 사용자 Google 로그인):
  *   - 로그인 화면 `.tsx` 에 한글 평문 산재 금지 — 본 상수를 참조.
  *   - 실패 메시지에 구체적 사유/힌트 노출 금지(보안).
  *   - Google 로그인 버튼·OAuth 실패 코드별 안내를 관리.
@@ -30,6 +30,8 @@ export const LOGIN_ERROR_GENERIC =
  * 모르는 코드는 방어적으로 generic 으로 떨어뜨린다(구체 사유 노출 0 — 보안).
  */
 const LOGIN_OAUTH_ERROR_MESSAGES: Record<string, string> = {
+  review: "검토용 이메일과 비밀번호를 확인해 주세요.",
+  unavailable: "지금은 검토용 로그인을 사용할 수 없어요. 잠시 후 다시 시도해 주세요.",
   oauth_disabled: "지금은 Google 로그인을 사용할 수 없어요.",
   oauth: "Google 로그인에 실패했어요. 잠시 후 다시 시도해 주세요.",
   email_unverified:
@@ -46,3 +48,12 @@ export function loginOAuthErrorMessage(
   if (!code) return null;
   return LOGIN_OAUTH_ERROR_MESSAGES[code] ?? LOGIN_ERROR_GENERIC;
 }
+
+export const REVIEW_COPY = {
+  name: "검토용 계정",
+  title: "검토용 계정으로 로그인",
+  email: "이메일",
+  password: "비밀번호",
+  submit: "이메일로 로그인",
+  hint: "시장 현황, 종목 분석, 스윙 체크를 조회할 수 있어요. 관리자 기능과 분석 생성은 제한됩니다.",
+};

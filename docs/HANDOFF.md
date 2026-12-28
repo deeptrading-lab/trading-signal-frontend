@@ -8567,3 +8567,969 @@
   - [ ] 20거래일 rolling provider usage와 conviction 분포를 관찰해 prompt 비용 ≤5% 및 재압축 여부 확인
   - [ ] 최소 100 closed trades·20 ticker-days에서 D+1 OOS expectancy/PF/MDD 검증
   - [ ] 기준 충족 전 BUY 컷·포지션 비중·손절 한도 자동 상향 금지
+
+### 2026-08-10 — fix(intraday): 과거 내역 페이지네이션 + 실시간 갱신 교착 해소 + 표 버그 3종 (#382)
+
+- **slug**: `hylee/intraday-history-pagination` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/382
+- **요약**: fix(intraday): 과거 내역 페이지네이션 + 실시간 갱신 교착 해소 + 표 버그 3종
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 배경
+  > 
+  > `/intraday` 에서 사용자가 실제로 겪은 3가지 + 그 과정에서 드러난 main red 를 함께 해소한다.
+  > 
+  > | | 증상 | 원인 |
+  > |---|---|---|
+  > | **BUG-1** | 종목 펼치면 표 컬럼이 흔들려 "무포지 션"·"5 분" 줄바꿈 | 전폭 `colSpan={13}` 셀이 auto 레이아웃 컬럼 폭 계산에 참여 |
+  > | **BUG-2** | 과거 내역이 하루치·종목당 1건만 보임 | 인메모리 창(20건)이 실질 상한 + 행 정체성이 ticker |
+  > | **BUG-3** | 오래된 세션 펼치면 상세 404 | 메모리 창 밖이면 `getPaperTradingSessionDetail` 이 null |
+  > | **BUG-4** | 단타 시작해도 새로고침 전엔 화면이 안 바뀜 | 폴링 **교착**(아래) |
+  > | **BUG-5** | main 테스트 5건 red | 오답노트 규칙 `UNTIL` 판정이 실제 벽시계 |
+  > 
+  > ### BUG-4 = 교착이었다
+  > 
+  > ```
+  > useIntradayPaperRefresh(runningSessionIds)   ← 페이지의 유일한 갱신 장치
+  >   if (ids.length === 0) return;              ← 실행 중 세션을 "이미 알아야" 타이머가 돈다
+  >         ↑                                                    │
+  >         └──────── 그 목록을 갱신하는 게 이 타이머다 ◄─────────┘
+  > ```
+  > 
+  > 폴러의 입력이 폴러의 산출물이라, 캐시된 목록이 비어 있으면 새 세션을 영영 발견하지 못한다.
+  > 오토파일럿이 특히 크게 물렸다 — POST 는 런만 만들고 **자식 세션은 60초 서버 스윕이 나중에** 만들어서,
+  > mutation 시점 무효화로는 발견이 구조적으로 불가능하고 지속 폴링만이 유일한 경로였다.
+  > 
+  > ## 변경
+  > 
+  > **과거 내역 페이지네이션 (서버)**
+  > - `GET /api/paper-trading/sessions/history` 신설 — limit/offset, `limit+1` 오버페치로 `hasMore` 판정(count 쿼리 0회), 오늘(KST) 제외를 서버가 `payload->>startedAt` 으로 처리. 미설정은 200 `configured:false`, 로드 실패는 502.
+  > - `getArchivedPaperTradingSessionDetail` — 메모리 창 밖 과거 세션 상세를 저장본에서 복원(5분 TTL 캐시).
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - **⚠️ 오답노트 CM.md 재생성 필요(코드 아님)** — 규칙이 전부 `UNTIL:2026-08-04` 로 만료돼 **8/5부터 프로덕션 judge 에 오답노트가 빈 값으로 주입되고 있다**. `npm run intraday:notes:*` 로 재생성해야 기능이 되살아난다. 만료가 조용한 EMPTY 로 흡수되는 구조라 아무도 몰랐다 — 만료 전용 상태(EXPIRED)나 경고 로그를 붙이는 것도 후속 후보.
+  - 브라우저 육안 확인 2건: 네트워크 탭에서 `sessions` 가 실행 세션 0개일 때도 30초/2분 주기로 도는지, 오토파일럿 시작 후 새로고침 없이 자식 세션 행이 뜨는지.
+  - 자정 롤오버 — `todayKey` 가 마운트 시점 고정이라 탭을 자정 넘겨 열어두면 어제 세션이 "오늘" 그룹에 남는다. 교착과 무관해 이번 범위에서 뺐고, 고치면 날짜별 localStorage 워치 목록이 자정에 초기화되는 동작 변화가 따라붙는다.
+  - Vercel 상세 폴링 — `resolveServerOperator()` 가 램다 호스트명이라 모든 세션이 "남의 세션" 판정 → 상세마다 Supabase **증분** 왕복(`refreshForeignSessionTicks` 가 `afterTickIndex` 이후만 읽어 대부분 0행 응답). admin 게이트 1인 사용이라 수용했고, 문제 시 해법은 클라 분기가 아니라 그 함수에 TTL 추가.
+  - `positionsBySessionId` — 라우트가 만들고 훅이 노출하는데 컴포넌트 소비처가 0건이다. **쓸 거면** `mergeHistoryPages` 의 병합 비대칭(세션은 첫 페이지 유지, 포지션은 `Object.assign` 이라 마지막 페이지 승리)을 함께 맞추고, **안 쓸 거면 필드를 지우는 쪽**이 두 항목을 한 번에 없앤다.
+  - `payload->>startedAt` 이 NULL 인 행 확인 — PostgREST `lt` 필터는 NULL 을 제외하므로 그런 레거시 행이 있으면 과거 내역에서 영원히 안 보인다. 타입상 `startedAt: string` 이라 0건일 가능성이 높으니 **한 줄 조회로 확인만** 하면 항목이 소멸한다.
+  - 「다음 판단 예정」 둘째 줄 `aria-label` — 스크린리더에 컬럼 헤더(「최근 판단」) 다음으로 이어져 예정 시각을 과거 판단 시각으로 오독할 수 있다. `title` 은 SR·키보드에 전달되지 않는다. 폴리시 묶음에 태우면 충분.
+  - 아카이브 상세 캐시 FIFO — TTL 만료 후 재삽입 시 `Map` 이 기존 삽입 순서를 유지해 자주 보는 세션이 먼저 축출된다. 상한 50이라 실질 영향 없음(관찰 항목).
+
+### 2026-08-23 — docs(signal): 신호 토대 감사 — 4축은 비용을 넘는 예측력이 없음, 단타 자동매매 트랙 종료 (#383)
+
+- **slug**: `hylee/signal-edge-audit` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/383
+- **요약**: docs(signal): 신호 토대 감사 — 4축은 비용을 넘는 예측력이 없음, 단타 자동매매 트랙 종료
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 무엇을
+  > 
+  > `lib/signal/` 4축 신호에 **예측력이 있는지** 오프라인으로 감사하고, 그 결과에 따라 **단타·신호 자동매매 트랙을 종료**한다.
+  > 
+  > 코드 동작 변경 **0건** — 감사 스크립트·리포트만 추가한다. 라이브는 전 기간 동결 상태였다.
+  > 
+  > ## 왜
+  > 
+  > Week1 개선(#380) 후 5거래일 실매매 결과: 실현 −192,618원 · 승률 26% · **가격손익 −0.117% vs 비용 0.140%**.
+  > 비용을 0으로 해도 지는 구조라, 컷·프롬프트 층이 아니라 **신호층**을 의심할 근거가 됐다.
+  > 
+  > ## 감사 결과 — 네 번의 독립 검증이 같은 답
+  > 
+  > | 검증 | 유니버스 | 타임프레임 | 표본 | 결과 |
+  > |---|---|---|---|---|
+  > | 분봉 감사 | 모멘텀 스크리닝 | 5·15·30·60분 | 20,354관측·27일 | 일자내 IC **−0.176**, 상위십분위 **−0.269%** |
+  > | 분봉 OOS | 동일 | 동일 | 49,087관측·21일 | 역방향 재현(IC −0.110, 86% 날 일치) |
+  > | 경로 검증 | 동일 | 60분 | 49,059진입 | 배리어 적용 **−0.337%**, 무선별 대조군도 −0.370% |
+  > | **일봉 재감사** | **KOSPI 828** | **3·5·10·20일** | **93,136관측·356일** | **정·역 양방향 전부 미달** |
+  > 
+  > ### ★핵심 발견 1 — 풀링 통계가 몇 주간 판단을 오염시켰다
+  > 
+  > `signalScore` 풀링 IC **+0.052**(양수!)인데 **일자내 IC −0.176**, 양수인 날 19%.
+  > Simpson's paradox — "좋은 날엔 점수도 수익도 높다"는 **날짜 효과**였다.
+  > *"sigSpear는 양수인데 왜 잃지?"* 라는 역설의 정체가 이것이었다.
+  > 
+  > ### ★핵심 발견 2 — 신호는 과거는 정확히 재는데 미래를 예측하지 않는다
+  > 
+  > | 십분위 | 평균 점수 | ←과거 20일 | 미래 20일→ |
+  > |---|---|---|---|
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - [ ] **재시도 금지 목록 준수** — 컷 튜닝·프롬프트 개선·손절 확대·물타기·타임프레임 상향·역방향 매매는 전부 검증 후 기각됨. 근거 없이 재시도하지 않는다.
+  - [ ] 재검토는 **새 정보원이 오프라인 IC 감사를 통과할 때만** — 체결 미시구조·수급(외국인·기관·프로그램)·공시 이벤트·업종 상대강도. 반드시 **구현 전에** `edge-audit` 로 먼저 거른다.
+  - [ ] 순서를 **"입력 후보 → 오프라인 감사 → 통과분만 구현"** 으로 고정. "구현 → 라이브 → 손실 → 분석"을 반복하지 않는다.
+  - [ ] 페이퍼트레이딩·오토파일럿 코드는 관측 인프라로 존치(추가 운영 계획 없음). 제거 필요 시 별도 판단.
+
+### 2026-08-23 — docs(analysis): 종료 기록 라이브 최종 집계 — 64 라운드트립, 후반 개선은 유의하지 않음 (#384)
+
+- **slug**: `hylee/closeout-final-tally` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/384
+- **요약**: docs(analysis): 종료 기록 라이브 최종 집계 — 64 라운드트립, 후반 개선은 유의하지 않음
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 무엇을
+  > 
+  > 종료 기록(`intraday-track-closeout.md`)에 **라이브 최종 집계**를 추가한다. 문서만 변경(코드 0건).
+  > 
+  > 종료 결정(#383) 시점에는 27 라운드트립까지만 집계돼 있었다. 이후 미분석분(8/11·13·18·21)을 마저 돌려 **하영 계정 9거래일 전량 64 라운드트립**을 확정했다.
+  > 
+  > ## 결과
+  > 
+  > | | 라운드트립 | 실현 | 가격손익 | 비용 | 승률 |
+  > |---|---|---|---|---|---|
+  > | 전반 7/29~8/7 | 27 | −195,602원 | −0.221% | 0.140% | 19% |
+  > | 후반 8/10~21 | 37 | −5,561원 | **+0.133%** | 0.140% | 38% |
+  > | **전체** | **64** | **−201,163원** | **−0.005%** | 0.140% | 30% |
+  > 
+  > ## ★후반 개선은 유의하지 않다
+  > 
+  > 거래당 가격수익률(비용 제외):
+  > 
+  > | | n | 평균 | SE | 95% CI |
+  > |---|---|---|---|---|
+  > | 전반 | 27 | −0.536% | ±0.351% | [−1.223, +0.152] |
+  > | 후반 | 37 | +0.168% | ±0.368% | [−0.554, +0.890] |
+  > 
+  > **차이 +0.704%p ± 0.509, t = 1.38** → 유의하지 않음. 분할 자체도 사후(post-hoc) 구분이다.
+  > 
+  > ## ★라이브만으로는 애초에 판정 불가
+  > 
+  > 거래당 표준편차 **2.09%** vs 찾는 엣지 **0.28%** — 신호 대 잡음 **1:7.5**.
+  > `t=3` 판정에 **약 540 라운드트립 ≈ 70 거래일(3.5개월)** 이 필요하다.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - [ ] 종료 상태 유지 — 재시도 금지 목록(컷 튜닝·프롬프트 개선·손절 확대·물타기·타임프레임 상향·역방향 매매) 준수.
+  - [ ] 재검토는 §6 조건 충족 시에만 — 새 정보원이 **구현 전** `edge-audit` 오프라인 감사를 통과하거나, 비용 구조(제세금 0.15% 하한)가 바뀔 때.
+  - [ ] 향후 어떤 아이디어든 **라이브 손익으로 판정하지 않는다** — 신호대잡음 1:7.5라 수개월이 필요하다. 오프라인 감사가 1차 관문.
+
+### 2026-08-23 — docs(analysis): 잔여 구멍 점검 — 1~2일·변동성 조건부 모두 기각, 고변동 회피 규칙 확보 (#385)
+
+- **slug**: `hylee/closeout-vol-addendum` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/385
+- **요약**: docs(analysis): 잔여 구멍 점검 — 1~2일·변동성 조건부 모두 기각, 고변동 회피 규칙 확보
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 무엇을
+  > 
+  > 종료 기록에 **§5-1 잔여 구멍 점검**을 추가한다. 문서만 변경(코드 0건).
+  > 
+  > *"지금까지 지표로 보면 더 개선 포인트가 있나?"* 에 추측으로 답하지 않고, **아직 측정하지 않은 구간 두 개를 실제로 쟀다.** 일봉 픽스처 재사용 — **137,313관측 · 484거래일**.
+  > 
+  > ## 결론: 새로 열리는 문은 없다
+  > 
+  > ### 구멍 1 — 보유 1~2일 (분봉 60분 ↔ 일봉 3일 사이, 미측정 구간)
+  > 
+  > | | 1일 | 2일 | 3일 | 5일 | 10일 | 20일 |
+  > |---|---|---|---|---|---|---|
+  > | 상위십분위 | −0.082 | −0.132 | −0.177 | −0.144 | −0.250 | −0.273 |
+  > | 하위십분위 | −0.042 | −0.003 | +0.028 | +0.076 | +0.186 | +0.278 |
+  > 
+  > 상위는 전 구간 음수. **구멍 없음.**
+  > 
+  > ### 구멍 2 — 변동성 조건부 ★유망해 보였으나 기각
+  > 
+  > 총합 음수가 **고변동성이 끌어내린 것**임이 드러났다(일자내 ATR 3분위, 룩어헤드 없음):
+  > 
+  > | 분위 | ATR | 20일 상위십분위 | **양(+)인 날** | 2024/2025/2026 |
+  > |---|---|---|---|---|
+  > | 저변동 | 3.0% | **+0.656%** | **56%** | +1.44 / **+0.15** / +1.32 |
+  > | 중변동 | 4.9% | **+0.852%** | **47%** | **−0.66** / +0.57 / +1.81 |
+  > | 고변동 | 8.1% | −1.320% | 38% | −2.87 / −1.77 / −0.34 |
+  > 
+  > 평균만 보면 저·중변동이 비용선을 크게 넘는다. **그러나 기각한다**:
+  > 
+  > 1. 양(+)인 날 **47~56%** — 사전 등록 기준(**≥60%**) 미달, 사실상 동전던지기
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - [ ] 종료 상태 유지. §5 재시도 금지 목록(8항목)과 §6 재검토 조건 준수.
+  - [ ] 누군가 *"저변동 종목이면 되지 않을까"* 라고 물으면 §5-1 로 답한다 — 평균이 아니라 **안정성**이 기각 사유임을 함께 전달.
+  - [ ] 새 입력(C) 탐색 시에도 판정은 **평균이 아니라 [평균 + 일자 안정성 ≥60% + 연도 일관성]** 3종 세트로.
+
+### 2026-08-23 — feat(analyze): 계정별 분석 카드 분리 + 전 종목 검색 분석 + 미로그인 실행 차단 (#386)
+
+- **slug**: `hylee/analyze-owner-filter` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/386
+- **요약**: feat(analyze): 계정별 분석 카드 분리 + 전 종목 검색 분석 + 미로그인 실행 차단
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 배경
+  > 
+  > `/analyze` 분석 결과 카드가 전 계정 공유였다. `ai_analysis_decisions` 가 ticker PK 라 구조적으로 계정 분리가 불가능했고, 상단 검색은 이미 로드된 목록만 필터링해 "없는 종목을 분석 시작"하는 경로가 없었다.
+  > 
+  > ## 변경
+  > 
+  > ### 1. 계정별 카드 분리
+  > 
+  > PK 를 `ticker` → `(ticker, requested_by)` 복합키로. 계정마다 자기 카드를 남긴다. **"최신 1건만 유지" 정책은 그대로** — 같은 계정이 재분석하면 그 계정 행만 덮어쓴다.
+  > 
+  > 노출 규칙 2분기:
+  > - 로그인 → `requested_by = 내 계정` 행만
+  > - 미로그인 → 세션 없이 저장된 분석(`''`) + 데모 종목(삼성전자·SK하이닉스·NAVER)
+  > 
+  > 소유자 배선:
+  > - `enqueue` · 분석 handler 가 세션 이메일 기록. 워커 요청엔 쿠키가 없어 `startProcessing` 이 queue 행에서 소유자를 **서버 조회**한다(요청 body 불신).
+  > - 목록 RPC · 인플라이트 큐 · 테제 무효화 배지 · 저장 결론 조회 · 삭제 · 종목명 백필을 모두 같은 뷰어 스코프로 통일.
+  > - `run_id` 컬럼 추가 — 한 종목에 여러 계정 행이 생기면 "그 종목의 최신 run" 으로는 남의 분석 토큰이 내 카드에 붙는다. 행이 자기 run 을 들고 있게 한다.
+  > 
+  > ### 2. 전 종목 검색 → 즉시 분석
+  > 
+  > 상단 검색을 목록 내 필터 → `StockSearchPicker`(BFF `/api/stock/search` 재사용)로 교체. 선택 즉시 `openFor` — 카드 클릭·재분석 버튼과 같은 진입점. 목록이 비어도 검색은 남는다(첫 분석 진입점). 목록 필터링 코드는 삭제(순감).
+  > 
+  > ### 3. 미로그인 분석 실행 차단
+  > 
+  > - `requireProdSessionApi` 신설, `enqueue` 라우트에 적용(prod 한정 401). prod 의 유일한 실행 경로가 enqueue 다(직접 실행 라우트는 Vercel 에서 이미 503). 로컬 dev · 로컬 워커는 localhost 라 통과 — 개발 흐름 · 큐 드레인 무영향.
+  > - prod CTA 3곳을 기존 `requested` 스위치에 `authenticated` 를 합쳐 한 번에 숨기고 "로그인하면 분석을 요청할 수 있어요" 안내로 대체. 저장된 결과 열람은 유지.
+  > 
+  > ## 마이그레이션
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - prod `GOOGLE_OAUTH_*` env 설정 — 미설정이면 `/api/auth/me` 가 전원 `authenticated:false` 라 prod 에서 아무도 분석 요청을 못 한다.
+  - 데모 종목(`DEMO_TICKERS`) 노출 확인 — NAVER(035420) 분석 결과 적재 후 미로그인 화면 3종목 라이브 검증.
+  - `ai_agent_usage` 는 소유자 컬럼이 없다. 토큰 대시보드(usage 탭)는 여전히 전역 집계 — 계정별 비용 분리가 필요해지면 별도 작업.
+
+### 2026-08-23 — refactor(profile): 마이페이지 mock 걷어내고 실데이터로 교체 (#387)
+
+- **slug**: `hylee/profile-real-data` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/387
+- **요약**: refactor(profile): 마이페이지 mock 걷어내고 실데이터로 교체
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 배경
+  > 
+  > 마이페이지가 거의 전부 mock 이었다 — 김투자 / investor.kim@example.com / PRO 멤버십 / 공격투자형, 총자산 1.425억, 키움·업비트 "연동됨". 가짜 숫자를 진짜처럼 보여주고 있었다.
+  > 
+  > ## 삭제 — 원천이 없는 섹션
+  > 
+  > 총자산 히어로 · 자산비중 도넛 · 보유종목 표 · 연동 거래소를 들어냈다. 실계좌 잔고는 조회·분석 전용 스코프라 붙일 계획이 없고, 거래소 연동은 미구현이다. **채울 수 없는 지면을 가짜로 채우느니 비운다.**
+  > 
+  > | 종류 | 삭제 |
+  > |---|---|
+  > | components | AssetSection · AssetHero · AssetDonut · HoldingsTable · ConnectedExchangesCard |
+  > | mock | portfolio · holdings · exchanges · user |
+  > | types | portfolio · holdings · exchanges · user |
+  > | 죽은 코드 | `hooks/profile/useQueryHoldings` · `lib/api/profile/holdings` (사용처 0건) + `queryKeys.profile` · `queryConfig.profile` |
+  > 
+  > ## 교체 — 실제로 계정에 있는 데이터
+  > 
+  > - **ProfileCard** — `profiles` 테이블(`getProfileBySub`)의 `displayName · email · role · createdAt · status`. 멤버십 티어·투자성향은 스키마에 개념 자체가 없어 제거. 아바타는 Google `picture` 를 세션에 안 실어(sub/email/role 만) 이니셜로 대체. 동작하지 않던 "프로필 수정" 버튼도 제거. DB 조회 실패는 세션 값만으로 축약 프로필(fail-soft) — 로그아웃 진입점이라 DB 가 죽어도 렌더돼야 한다.
+  > - **MyAnalysisSummary** — analyze-owner-cards 로 계정별 분리된 AI 판정 이력 상위 3건. `useQueryAIDecisions` 재사용이라 `/analyze` 와 캐시 공유(이동 시 재요청 0).
+  > - **MyStocksSummary** — 관심종목 · 최근 본 종목. ⚠️ 둘 다 **브라우저 로컬 저장**이라 계정이 아니라 기기에 묶인다. 오해 없게 "이 기기에만 저장돼요" 안내를 함께 둔다.
+  > 
+  > ## 설정 메뉴 정리
+  > 
+  > 알림 · 보안 · 결제는 `href` 도 핸들러도 없어 눌러도 아무 일이 없었다. 화면에 있는데 안 움직이는 행은 mock 과 같은 종류의 거짓말이라 제거. 남은 항목은 전부 동작한다 — 테마 토글 · 성적표 · 유저관리 · 로그아웃.
+  > 
+  > `lib/mock/profile/menuItems` 는 mock 이 아니라 고정 구성이라 `lib/types/profile/menuItemsConfig` 로 이관.
+  > 
+  > ## 검증
+  > 
+  > - `npx tsc --noEmit` 통과 / `npx eslint` 에러·경고 0
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - `components/profile/` 폴더가 유저 프로필 컴포넌트와 **종목 상세 페이지 컴포넌트**(StockDailyChart · StockHeader · CompanyOverview · DisclosureList 등 15개)를 같이 담고 있다. "profile" 이 두 뜻으로 쓰여 혼란스러움 — `components/stock-detail/` 분리 검토.
+  - 관심종목·최근 본 종목 서버 영구화(계정 귀속). `useWatchlistTickers` 가 저장소 중립이라 시그니처 유지한 채 store 만 교체 가능.
+  - 알림·보안·결제 설정이 실제로 필요해지면 기능과 함께 메뉴 복원.
+
+### 2026-08-23 — fix(auth): 특권 경로는 쿠키 대신 DB 등급 대조 + 세션 7일 (#388)
+
+- **slug**: `hylee/live-role-check` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/388
+- **요약**: fix(auth): 특권 경로는 쿠키 대신 DB 등급 대조 + 세션 7일
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 문제
+  > 
+  > 세션 쿠키에 발급 시점 `role` 이 구워져 있고 `status` 는 아예 실리지 않는다. 그래서 **강등·승인취소가 기존 쿠키에 반영되지 않고**, 강등된 관리자가 쿠키 만료(30일)까지 관리자 API 를 계속 쓸 수 있었다. 서버가 남의 쿠키를 지울 방법은 없으므로, **특권을 판정하는 쪽이 요청 시점에 DB 를 확인**하도록 바꾼다.
+  > 
+  > ## B — 특권 경로 라이브 조회
+  > 
+  > `lib/server/auth/liveRole` 신설. 세션 `sub` 로 `profiles` 를 조회해 현재 `role`·`status` 를 돌려주고, 특권 판정(`hasLivePrivilege`)은 `approved` + 등급 위계를 함께 본다.
+  > 
+  > 적용 지점:
+  > - `apiGuard` 3함수 — `requireAdminApi` · `requireProdAdminApi` · `requireSuperadminApi`
+  > - `serverGuard.hasServerRole` — `/intraday` · `/intraday/[sessionId]` · `/dashboard/scorecard` · `/admin`
+  > - `app/api/admin/*` 3종의 인라인 게이트를 공용 가드로 통합(중복 제거)
+  > - `/api/auth/me` 도 DB 등급 반환 — 강등된 관리자에게 관리자 메뉴가 계속 보이던 **UI 불일치** 해소
+  > - `/profile` 관리자 메뉴도 조회된 프로필 기준으로 판정
+  > 
+  > **실패 정책**: 스토어 미설정(로컬 dev)은 세션 폴백(개발 무마찰), 스토어 오류·행 없음은 **거부(fail-closed)** — 설정됐는데 확인이 안 되면 열지 않는다.
+  > 
+  > **적용 범위는 저빈도 특권 경로만**. 일반 조회 API 와 Edge 게이트(`proxy.ts`)는 그대로 둔다 — 게이트는 "네트워크 I/O 0"(AC-15)이 명시적 설계 원칙이고, cron·스케줄러·워커는 HTTP 를 타지 않고 `lib/server` 를 직접 import 하므로 영향이 없다.
+  > 
+  > ## A — 세션 수명 30일 → 7일
+  > 
+  > 일반 조회 API 는 여전히 쿠키 유효기간만큼 열리므로, 그 잔여 노출 창을 좁힌다.
+  > 
+  > ## 검증
+  > 
+  > 실계정을 **하나도 바꾸지 않고** 강등을 재현했다 — 일반 유저(`DB role=user`)의 `sub` 로 `role: "superadmin"` 을 구운 **정상 서명 쿠키**를 만들면 "강등됐는데 옛 쿠키를 들고 있는 상태"와 동일하다.
+  > 
+  > | 검사 | 강등 상황 | 정상 superadmin |
+  > |---|---|---|
+  > | `/api/admin/users` | **403** | 200 |
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - **남는 노출(설계상 수용)**: 일반 조회 API 는 그대로라 승인취소된 유저가 쿠키 만료(7일)까지 데이터 열람 가능. 즉시 전면 차단이 필요해지면 KV revocation 마커 + Edge 게이트 대조로 확장(= 게이트 I/O 0 원칙을 깨는 결정이라 별도 판단 필요).
+  - 세션 슬라이딩 갱신(만료 임박 시 재서명) — 7일 재로그인이 번거로우면 검토.
+
+### 2026-10-18 — fix(scorecard): 멈춘 AI 판정 채점을 매 영업일 예약 실행으로 복구 (#390)
+
+- **slug**: `scorecard-schedule-restore` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/390
+- **요약**: fix(scorecard): 멈춘 AI 판정 채점을 매 영업일 예약 실행으로 복구
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > AI 판정 채점이 2026-07-27 부터 멈춰 있던 문제를 복구한다.
+  > 
+  > - **원인**: #371 이 "장 마감 후 자동 호출 중지" 정책으로 `flow-snapshot.yml` 의 예약(schedule)을 제거했다. 채점(backfill → relativeRunScoring → 터치 스캔)이 같은 디스패처에 묶여 있어 함께 멈췄다. 마지막 예약 실행 2026-07-27, 이후 `signal_scorecard` pending 50건 누적(7월 진입분 40건 포함).
+  > - **변경**
+  >   - `.github/workflows/score-decisions.yml` 신규 — 평일 17:10 KST(08:10 UTC) 예약 + 수동 실행. `/api/cron/score-decisions` 만 호출한다.
+  >   - `app/api/cron/score-decisions/route.ts` — 터치 스캔(`runTouchScan`) 단계를 채점 뒤에 추가(독립 try/catch). flow-snapshot 디스패처와 같은 채점 범위를 유지한다.
+  > - **유지**: `flow-snapshot`(수급 스냅샷)은 수동 실행 그대로. 단타 자동 호출 정책과 무관 — 채점은 pending 행의 일봉 종가만 하루 1회 조회한다.
+  > 
+  > ## 확인
+  > - 2026-10-18 `flow-snapshot` 수동 실행 2회로 밀린 pending 을 소진(배치 60건 상한). 1회차 응답: `scoring.scored=122 errors=0`, `touch.scanned=1`.
+  > - `tsc --noEmit`, `eslint` 통과.
+  > 
+  > ## 리스크
+  > - #371 의 "Supabase Egress 긴급 차단" 맥락과 충돌하는지 #371 작성자 확인 필요. 채점은 pending 부분 인덱스로 최대 60행 조회·갱신이라 egress 영향은 작다고 본다.
+  > 
+  > ## 다음 작업
+  > - 오픈베타 전환 기준(방향별 적중률 ≥ 같은 기간 찍기 비율 + 10%p, 방향별 50건 이상) 측정을 정기화한다.
+  > - AI 판정이 UNDERWEIGHT 로 쏠림(130건 중 79건, BUY·SELL 0건) — 강한 방향 판단 회피 문제를 별도 과제로 다룬다.
+  > - 분석량 감소(8월 7건·9월 1건·10월 0건)로 표본이 쌓이지 않는다.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - 오픈베타 전환 기준(방향별 적중률 ≥ 같은 기간 찍기 비율 + 10%p, 방향별 50건 이상) 측정을 정기화한다.
+  - AI 판정이 UNDERWEIGHT 로 쏠림(130건 중 79건, BUY·SELL 0건) — 강한 방향 판단 회피 문제를 별도 과제로 다룬다.
+  - 분석량 감소(8월 7건·9월 1건·10월 0건)로 표본이 쌓이지 않는다.
+
+### 2026-10-18 — fix(scorecard): 멈춘 AI 판정 채점을 매 영업일 예약 실행으로 복구 (#390)
+
+- **slug**: `scorecard-schedule-restore` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/390
+- **요약**: fix(scorecard): 멈춘 AI 판정 채점을 매 영업일 예약 실행으로 복구
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > AI 판정 채점이 2026-07-27 부터 멈춰 있던 문제를 복구한다.
+  > 
+  > - **원인**: #371 이 "장 마감 후 자동 호출 중지" 정책으로 `flow-snapshot.yml` 의 예약(schedule)을 제거했다. 채점(backfill → relativeRunScoring → 터치 스캔)이 같은 디스패처에 묶여 있어 함께 멈췄다. 마지막 예약 실행 2026-07-27, 이후 `signal_scorecard` pending 50건 누적(7월 진입분 40건 포함).
+  > - **변경**
+  >   - `.github/workflows/score-decisions.yml` 신규 — 평일 17:10 KST(08:10 UTC) 예약 + 수동 실행. `/api/cron/score-decisions` 만 호출한다.
+  >   - `app/api/cron/score-decisions/route.ts` — 터치 스캔(`runTouchScan`) 단계를 채점 뒤에 추가(독립 try/catch). flow-snapshot 디스패처와 같은 채점 범위를 유지한다.
+  > - **유지**: `flow-snapshot`(수급 스냅샷)은 수동 실행 그대로. 단타 자동 호출 정책과 무관 — 채점은 pending 행의 일봉 종가만 하루 1회 조회한다.
+  > 
+  > ## 확인
+  > - 2026-10-18 `flow-snapshot` 수동 실행 2회로 밀린 pending 을 소진(배치 60건 상한). 1회차 응답: `scoring.scored=122 errors=0`, `touch.scanned=1`.
+  > - `tsc --noEmit`, `eslint` 통과.
+  > 
+  > ## 리스크
+  > - #371 의 "Supabase Egress 긴급 차단" 맥락과 충돌하는지 #371 작성자 확인 필요. 채점은 pending 부분 인덱스로 최대 60행 조회·갱신이라 egress 영향은 작다고 본다.
+  > 
+  > ## 다음 작업
+  > - 오픈베타 전환 기준(방향별 적중률 ≥ 같은 기간 찍기 비율 + 10%p, 방향별 50건 이상) 측정을 정기화한다.
+  > - AI 판정이 UNDERWEIGHT 로 쏠림(130건 중 79건, BUY·SELL 0건) — 강한 방향 판단 회피 문제를 별도 과제로 다룬다.
+  > - 분석량 감소(8월 7건·9월 1건·10월 0건)로 표본이 쌓이지 않는다.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - 오픈베타 전환 기준(방향별 적중률 ≥ 같은 기간 찍기 비율 + 10%p, 방향별 50건 이상) 측정을 정기화한다.
+  - AI 판정이 UNDERWEIGHT 로 쏠림(130건 중 79건, BUY·SELL 0건) — 강한 방향 판단 회피 문제를 별도 과제로 다룬다.
+  - 분석량 감소(8월 7건·9월 1건·10월 0건)로 표본이 쌓이지 않는다.
+
+### 2026-10-18 — fix(scorecard): 채점 적중·빗나감 색을 등락색과 분리 (#391)
+
+- **slug**: `scorecard-outcome-color` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/391
+- **요약**: fix(scorecard): 채점 적중·빗나감 색을 등락색과 분리
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 채점 결과 색이 등락색(상승 빨강·하락 파랑)과 겹쳐 "이 판단이 맞았나"가 "올랐나/내렸나"로 읽히던 문제를 고친다.
+  > 
+  > - `/analyze` 카드 채점 배지: '적중'이 `text-accent-vivid`(#1d4ed8) — `signal-down`(하락 파랑)과 같은 hex. 강세 판정의 "1주 적중"이 하락처럼 보였다.
+  > - `/dashboard/scorecard` 표: 적중=`signal-up` 빨강, 미적중=`signal-down` 파랑 — 약세 판정 적중이 상승색으로 칠해졌다.
+  > 
+  > ## 변경
+  > - DESIGN.md(`docs/design/finsight-redesign.md`)에 방향 무관 토큰 `outcome-hit` 추가 — 라이트 #166534 / 다크 #4ade80. `npm run design:sync` 로 `tailwind.theme.json`·`app/theme-vars.css` 재생성.
+  > - 적중 = `text-outcome-hit`, 빗나감·미적중 = `text-warn` 로 카드와 표 통일.
+  > - `signal-done`(#12b76a) 은 흰 배경 대비 2.6:1 이라 글자색 부적합 → 새 토큰(대비 7.1:1)으로 분리. warn 은 6.0:1.
+  > 
+  > ## 확인
+  > - `tsc --noEmit`, eslint(변경 2파일), vitest(components/scorecard·analyze 18건) 통과.
+  > - `next build` 통과, 빌드 CSS 에 `.text-outcome-hit{color:var(--fs-outcome-hit)}` 및 라이트/다크 변수 방출 확인.
+  > - `design.md lint` errors 0 (warnings 37→38, 추가분은 기존과 같은 orphaned-tokens 류).
+  > 
+  > ## 다음 작업
+  > - 브랜드 8단계 05(신뢰) 진행 — 채점 기록 축적 과정 자체를 신뢰 증거로 설계.
+  > - 적중률 자체가 아직 찍기 수준(2주 BUY 40% vs 기준 45%) — AI 판정 품질(UNDERWEIGHT 쏠림) 개선 과제.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - 브랜드 8단계 05(신뢰) 진행 — 채점 기록 축적 과정 자체를 신뢰 증거로 설계.
+  - 적중률 자체가 아직 찍기 수준(2주 BUY 40% vs 기준 45%) — AI 판정 품질(UNDERWEIGHT 쏠림) 개선 과제.
+
+### 2026-10-18 — feat(scorecard): 성적표에 오픈베타 전환 기준 표시 (#392)
+
+- **slug**: `scorecard-direction-gate` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/392
+- **요약**: feat(scorecard): 성적표에 오픈베타 전환 기준 표시
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > `/dashboard/scorecard`(운영자 전용) 상단에 **오픈베타 전환 기준** 판정을 표시한다. 기준을 매번 수동 스크립트로 재지 않고, 매일 채점 cron 결과로 늘 최신 상태를 본다.
+  > 
+  > **기준 (2026-10-18 확정)**
+  > - horizon 2주(10영업일).
+  > - 강세군(BUY·OVERWEIGHT) 적중 = 2주 수익률 > 0, 약세군(SELL·REDUCE·UNDERWEIGHT) 적중 = 수익률 < 0.
+  > - 찍기 점수 = 같은 표본 전체(HOLD 포함) 중 그 방향으로 움직인 비율. 고정 50% 는 장세에 따라 찍기로도 넘기 때문.
+  > - 방향별 적중률 ≥ 찍기 점수 + 10%p, 방향별 50건 이상 → 통과. 두 방향 모두 통과해야 전체 통과.
+  > 
+  > ## 변경
+  > - `lib/server/scorecard/constants.ts` — `OPEN_BETA_HORIZON`·`OPEN_BETA_MARGIN_PP`·`OPEN_BETA_MIN_N`.
+  > - `lib/server/scorecard/summarize.ts` — 순수 함수 `summarizeDirectionGate`. 경계(+10%p) 부동소수 오차(9.999…) 반올림 처리.
+  > - `lib/types/scorecard/scorecard.ts` — `DirectionGate`/`DirectionGateSide`, `ScorecardSummaryResponse.directionGate`.
+  > - `app/api/scorecard/summary/route.ts` — 응답에 `directionGate` (미설정이면 null). admin 게이트 그대로.
+  > - `components/scorecard/DirectionGatePanel.tsx` 신규 + `ScorecardContainer` 상단 배치. 판정 색 = 통과 `outcome-hit` / 미달 `warn` / 표본 부족 muted (등락색 미사용).
+  > 
+  > ## 확인
+  > - vitest scorecard 146건 통과(신규 3건: 찍기 점수 산출·50건/+10%p 경계·미채점/수익률 0/null 처리). tsc·eslint 통과.
+  > - 실데이터 130행으로 함수 실행 → 강세 20건 40% vs 찍기 45% (−4.6%p, 표본 부족) · 약세 101건 57% vs 55% (+2.0%p, 미달) → 전체 미달. 수동 측정값과 일치.
+  > 
+  > ## 한계
+  > - 찍기 점수는 전 기간 풀링(진입 주 매칭 아님) — 국면이 섞이면 왜곡 가능. 코드에 `ponytail:` 주석으로 업그레이드 경로 명시.
+  > 
+  > ## 다음 작업
+  > - AI 판정 품질: UNDERWEIGHT 쏠림(130건 중 79건)과 강세 판정 부족으로 강세군 50건 도달이 멀다.
+  > - 카드 채점 배지 부착률(20장 중 14장) 원인 확인.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - AI 판정 품질: UNDERWEIGHT 쏠림(130건 중 79건)과 강세 판정 부족으로 강세군 50건 도달이 멀다.
+  - 카드 채점 배지 부착률(20장 중 14장) 원인 확인.
+
+### 2026-10-18 — docs(analysis): AI 방향 품질 진단·새 입력 감사 + 오픈베타 조건 재정의 (#393)
+
+- **slug**: `ai-direction-quality-diagnosis` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/393
+- **요약**: docs(analysis): AI 방향 품질 진단·새 입력 감사 + 오픈베타 조건 재정의
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 종목 AI 종합분석의 "오른다/내린다" 기조 적중 격차를 진단하고, 새 입력 후보를 오프라인 감사했다. **앱 동작 변경 없음** — PRD·사전 등록·결과 문서, 오프라인 스크립트, 순수 계산 모듈만.
+  > 
+  > ## 결론
+  > - **Phase 1 진단** (`docs/analysis/ai-direction-diagnosis-2026-10-18.md`, 130행): 방향 예측력 없음(ρ = −0.003), 베타 착시 +12.4%p, 약세 판정은 이미 크게 빠진 종목(직전 20일 중앙값 −15.4%)에 몰림. 국면 추종·레짐 veto 원인은 기각.
+  > - **E-2 새 입력 감사** (`docs/analysis/new-input-audit-result.md`, 12.5만 관측): 수급·업종 상대강도·공시 8개 후보 중 발견 구간 통과 **0**.
+  > - **결정 (PRD §10, 사용자 확정)**: AI 종합분석 포지셔닝을 "방향 예측" → "근거 정리·가격 레벨 안내"로 전환. 오픈베타 조건 = **판정 정직성 5항목**(무효화 라인 보유율 ≥ 95%, 인용 가격 레벨 창작 0, 채점 워크플로 4주 무실패, 채점 배지 부착률 ≥ 95%, 적중·수익 문구 0). 방향 적중 게이트는 참고 지표로 강등.
+  > 
+  > ## 변경
+  > - `docs/prd/ai-direction-quality.md` — PRD + §10 결정 기록.
+  > - `docs/analysis/ai-direction-diagnosis-preregistration.md` → `…-2026-10-18.md` (사전 등록이 결과보다 먼저 커밋, 이후 수정 0).
+  > - `docs/analysis/new-input-audit-preregistration.md` → `new-input-audit-result.md` (동일).
+  > - `scripts/scorecard/direction-diagnosis.mts`, `lib/server/scorecard/directionDiagnosis.ts` + 테스트 20건 — Supabase GET 전용, `summarizeDirectionGate` 재사용.
+  > - `scripts/signal/collect-flow.mts`, `scripts/signal/new-input-audit.mts` — KIS 조회 전용 수집·감사. 캐시 `scripts/signal/__flow__/` gitignore.
+  > 
+  > ## 단일 PR 룰
+  > PRD §8-2 는 단계별 PR 을 계획했으나, 결정으로 Phase 0·2·E-1 이 보류돼 이 PR 하나로 시리즈를 닫는다.
+  > 
+  > ## 다음 작업
+  > - `/dashboard/scorecard` 에 오픈베타 조건 5항목(판정 정직성) 자동 표시 패널 — 방향 적중 패널은 참고로 강등.
+  > - 사용자 노출 카피 점검: 적중·수익 주장 문구 0 확인(조건 5).
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - `/dashboard/scorecard` 에 오픈베타 조건 5항목(판정 정직성) 자동 표시 패널 — 방향 적중 패널은 참고로 강등.
+  - 사용자 노출 카피 점검: 적중·수익 주장 문구 0 확인(조건 5).
+
+### 2026-10-18 — fix(scorecard): '실측 적중률' 배지·보정 API 를 관리자 전용으로 (#394)
+
+- **slug**: `calibration-admin-only` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/394
+- **요약**: fix(scorecard): '실측 적중률' 배지·보정 API 를 관리자 전용으로
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 오픈베타 조건 5 "사용자 노출 카피에 적중률·수익 보장 문구 0"(PRD `ai-direction-quality` §10-1) 점검 결과 위반 1곳을 고친다.
+  > 
+  > - AI 분석 패널(VerdictHero `.v-meta`)의 **"실측 적중률 N% (n=…)" 배지**가 일반 사용자에게 보였다. 집계 적중률은 운영자 지표다(사용자가 그걸로 할 행동이 없음 — 성적표를 운영자 전용으로 둔 2026-10-18 결정과 같은 원칙).
+  > - 그 데이터 API `/api/scorecard/calibration` 은 권한 검사 없이 매 호출 채점 원장 전체를 읽었다(Supabase egress).
+  > 
+  > ## 변경
+  > - `app/api/scorecard/calibration/route.ts` — `requireAdminApi` 게이트(비관리자 403, 원장 조회 전에 차단).
+  > - `hooks/scorecard/useConfidenceCalibration.ts` — `useMe().isAdmin` 일 때만 조회. 비관리자는 `null` → 배지 미표시(기존 "데이터 없음" 경로 그대로, 무회귀). 호출처 3곳(AIAnalysisPanel·SavedDecisionView·ProdAnalysisQueueCard)은 훅 한 곳에서 일괄 적용.
+  > - 라우트 테스트 2건(비관리자 403 + 원장 미조회 / 관리자 200).
+  > 
+  > ## 점검했지만 유지
+  > - `/analyze` 카드의 "1주 적중 / 2주 빗나감" — 개별 판정의 채점 결과(정직성 표시). 유지.
+  > - "신뢰도 상·중·하" — 모델 자기 평가 등급이지 적중률 주장 아님. 다만 거의 항상 '중'이라 정보 가치 낮음(별도 과제, 결정론 산출 권고 유지).
+  > - 성적표 메뉴 — 이미 admin 게이트(`app/(main)/profile/page.tsx`).
+  > - 단타 문구 — "수익 보장 아님" 고지 존재.
+  > 
+  > ## 확인
+  > - vitest(app/api/scorecard, hooks/scorecard) 통과, `tsc --noEmit`·eslint 통과.
+  > 
+  > ## 다음 작업
+  > - `/dashboard/scorecard` 에 오픈베타 조건(판정 정직성 5항목) 패널 — 방향 적중 패널은 참고로 강등.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - `/dashboard/scorecard` 에 오픈베타 조건(판정 정직성 5항목) 패널 — 방향 적중 패널은 참고로 강등.
+
+### 2026-10-18 — feat(scorecard): 성적표에 오픈베타 조건(판정 정직성) 패널 (#395)
+
+- **slug**: `open-beta-conditions-panel` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/395
+- **요약**: feat(scorecard): 성적표에 오픈베타 조건(판정 정직성) 패널
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 운영자 전용 `/dashboard/scorecard` 최상단에 **오픈베타 조건 (판정 정직성)** 패널을 추가했다. 근거는 `docs/prd/ai-direction-quality.md` §10-1(2026-10-18 확정된 5항목)이다. 경량 흐름이라 새 PRD는 쓰지 않았다. 기존 `DirectionGatePanel` 은 패널 아래로 내리고 제목을 "방향 적중 (참고 지표)"로 바꿨으며, "오픈베타 조건이 아니에요" 안내를 붙였다.
+  > 
+  > | # | 항목 | 방식 | 통과 기준 |
+  > |---|---|---|---|
+  > | 1 | 무효화 라인 보유율 | 자동 | 최근 28일(entry_date, KST) 진입한 BUY·OVERWEIGHT·SELL·REDUCE·UNDERWEIGHT 중 `stopLossPct != null` ≥ 95%. 표본이 0건이면 판정 보류 |
+  > | 2 | 인용 가격 레벨 창작 0 | 수동 | 안내만 표시: "최근 분석 10건 표본 감사" |
+  > | 3 | 채점 연속성 | 자동 (**대리 지표**) | `readScorecardCronMeta()` 의 마지막 실행이 `ok` 이고 오늘(KST) 기준 3영업일 이내 |
+  > | 4 | 채점 배지 부착률 | 자동 | `updated_at` 이 16일 이상 지난 KR 카드 중 `resolveDecisionOutcome` 결과가 non-null 인 비율 ≥ 95% |
+  > | 5 | 적중률·수익 주장 0 | 수동 | 안내만 표시: "최근 점검 PR #394(2026-10-18)" (카피 상수) |
+  > 
+  > **3번은 대리 지표다.** PRD 원문은 "최근 4주 `score-decisions` 워크플로 실패 0" 이다. 서버에서 GitHub API를 부르지 않으려고 KV 헬스 마커로 대신 판정한다. 마커에는 마지막 1회 실행만 남기 때문에, 중간에 실패했다가 회복한 경우는 잡지 못한다. 원 정의는 계속 `gh run list` 로 수동 확인해야 한다. 이 내용은 패널 설명 문구에 적었고, PRD §10-1 표의 3번 측정 칸도 이 정의로 바꿨다.
+  > 
+  > 헤드라인 규칙은 이렇다. 자동 3항목이 모두 통과면 "자동 항목 통과 · 수동 2항목 확인 필요", 하나라도 미달이면 "미달 N항목", 미달은 없고 보류나 확인 불가가 있으면 "판정 보류 N항목". 색은 통과 `text-outcome-hit`, 미달 `text-warn`, 보류·확인 불가·수동 `text-text-muted` 를 쓴다. 등락색은 쓰지 않았다.
+  > 
+  > ## 구조
+  > - `lib/server/scorecard/openBetaConditions.ts` — 순수 함수 3개와 묶음 함수 1개. `now` 를 인자로 받아 결과가 결정론적이다. 영업일 계산은 기존 `businessDaysBetween` 을 재사용했다(주말만 제외하고, 공휴일은 3영업일 여유로 흡수). KST 날짜를 로컬 자정으로 바꿔 넘기므로 실행 TZ와 상관없다(테스트를 TZ=UTC·LA에서도 통과시킴).
+  > - `lib/stock/decisionOutcome.ts` — `toOutcomeCandidate(ScorecardRow)` 를 추가했다. 이미 로드한 원장 행을 후보로 재사용하기 위해서다. route 의 attachOutcome 은 매핑을 route 안에 두지 않고 `getRecentOutcomeRows`(raw projection)에서 하기 때문에, 그 함수와 같은 필드 규칙의 순수 함수만 새로 두었다. **같은 ticker 후보 안에서만 매칭**한다(attachOutcome 의 byTicker 와 같은 규칙).
+  > - `lib/server/ai/decisionStore.ts` — `getDecisionCardKeysBefore(beforeIso)` 를 추가했다. `select=ticker,updated_at,run_id` 만 가져오고 decision JSONB 는 끌어오지 않는다(egress 절약). 실패하면 `null` 을 반환해 "대상 0건(빈 배열)"과 구분한다.
+  > - `app/api/scorecard/summary/route.ts` — 응답에 `openBeta` 를 추가했다. admin 게이트는 그대로다. 원장, 카드 키, KV 마커를 병렬로 조회한다. 카드 키나 KV 조회가 실패하거나 3초 안에 끝나지 않으면 해당 항목만 "확인 불가"로 표시하고 응답 전체는 정상으로 돌려준다(fail-soft). Supabase 미설정이면 `openBeta: null`.
+  > - 튜닝값은 `lib/server/scorecard/constants.ts` 의 코드 상수 `OPEN_BETA_COVERAGE_MIN_RATE` / `_STOP_LINE_WINDOW_DAYS` / `_CRON_MAX_BUSINESS_DAYS` / `_BADGE_MATURE_DAYS` 로 두었다(env 없음).
+  > - `components/scorecard/OpenBetaConditionsPanel.tsx` — 새 패널. 표 스타일과 `overflow-x-auto` 래퍼는 DirectionGatePanel 과 같은 패턴이다. 카피는 `lib/copy/scorecard/labels.ts` 에 있다.
+  > 
+  > ## 실데이터 실측 (2026-10-18, 로컬 임시 스크립트, 커밋 안 함)
+  > | # | 결과 | 값 |
+  > |---|---|---|
+  > | 1 무효화 라인 | **판정 보류** | 최근 28일 진입 0건(원장 130행 중 마지막 진입 2026-09-02). 참고로 전체 방향 판정 121건은 모두 stop 을 보유(121/121) |
+  > | 3 채점 연속성 | **통과** | 마지막 실행 2026-10-18T08:05:52Z, ok:true, 0영업일 전 |
+  > | 4 채점 배지 | **통과** | 100% (67/67). 카드 67건 중 `run_id` 컬럼을 가진 건 1건뿐이고, 나머지는 시각 근접(±10분) 폴백으로 매칭됐다 |
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - QA: admin 로그인 상태로 `/dashboard/scorecard` 를 375/1280 두 뷰포트에서 확인한다(5행 표의 가로 스크롤, 조건 설명 줄바꿈, 헤드라인 색).
+  - 수동 2·5번은 점검할 때마다 `OPEN_BETA_COPY_AUDIT`(lib/copy/scorecard/labels.ts) 의 PR·날짜를 갱신한다. 3번 원 정의(4주 워크플로 실패 0)는 `gh run list --workflow score-decisions.yml` 로 따로 확인해야 한다.
+  - 1번은 새 분석이 들어와야 판정이 난다. 원장이 2000행을 넘기면 `getAllScorecardRows` 상한 때문에 오래된 카드의 배지 부착률이 과소 집계될 수 있으니, 그때 4번 조회 범위를 좁힌다.
+
+### 2026-10-18 — style(scorecard): 성적표 섹션 구분·정보 위계 정리 (#396)
+
+- **slug**: `scorecard-section-hierarchy` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/396
+- **요약**: style(scorecard): 성적표 섹션 구분·정보 위계 정리
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 운영자 `/dashboard/scorecard` 가독성 개선(사용자 피드백: "섹션별 구분감이 부족하고 중요 정보와 부가 정보가 한눈에 구분이 안 됨", 카드 UI 는 원치 않음).
+  > 
+  > ## 변경
+  > - **섹션 구분**: 오픈베타 조건 / 방향 적중(참고) / 판정별 상세 3섹션을 `gap-2xl` + 섹션 위 헤어라인(`border-t pt-2xl`)으로 분리. 상세 섹션에 제목 "판정별 상세" 추가(이전엔 제목 없이 필터부터 시작).
+  > - **위계**: 세 섹션 제목 모두 `text-h2`(섹션 구분), 중요도는 순서·"(참고 지표)" 표기·판정 아이콘으로. 오픈베타 판정은 아이콘(통과 ✓ / 미달 ! / 보류 – / 수동 클립보드) + bold, 자동 항목 실측값은 `body-sm-strong`.
+  > - **수동 항목**: "현재" 칸의 긴 안내문을 "—"로 비우고, 점검 방법·최근 점검을 설명 아래 보조 줄로 이동 — 값 칸에는 실측값만.
+  > - **판정별 상세 표**: 정렬은 순수 함수 `lib/scorecard/orderDetailCells.ts`(그룹 최대 표본 기준, 테스트 4건). 구분별 그룹화(라벨은 그룹 첫 행만, 헤어라인은 그룹 사이만), 그룹 안 평가 시점 1일→1주→2주→1달 정렬(이전: 표본·적중률 순이라 시점이 섞임), 행 패딩 축소. 표본 부족 안내는 행마다(평가 시점 칸). 375 에서는 보합·적중률(절대) 열을 숨겨 핵심 열을 첫 화면에.
+  > - 데이터·API 무변경. 색은 기존 토큰(등락색 미사용).
+  > 
+  > ## 다음 작업
+  > - 오픈베타 감사(분석 10건 → 조건 1·2) 진행 후 수동 항목 2번 "최근 감사" 카피 갱신.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - 오픈베타 감사(분석 10건 → 조건 1·2) 진행 후 수동 항목 2번 "최근 감사" 카피 갱신.
+
+### 2026-11-01 — [PR-1/5] 스윙 규칙서 swing-v1 오프라인 검증 — 체크리스트 출시 결정 (#397)
+
+- **slug**: `swing-rulebook` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/397
+- **요약**: [PR-1/5] 스윙 규칙서 swing-v1 오프라인 검증 — 체크리스트 출시 결정
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > AI 종합분석(12에이전트가 판정)을 **규칙은 사람이 정하고 판정은 코드가 하는 스윙 판정 엔진**으로 재구축하는 시리즈(단일 PR 룰 예외, 5PR)의 첫 PR. 사용자 스윙 체크리스트를 버전 고정 규칙서 `swing-v1`(lib/swing)로 옮기고, 과거 데이터로 **사전 등록 검증**했다. **앱 동작 변경 없음** — `app/`·`components/`·`hooks/` diff 0.
+  > 
+  > ## 결론
+  > - **v1 체크리스트 전체("매수 후보")**: 발견 구간(2024–25) 평균 +0.41% 이나 NW t 1.00(임계 2.24), 중앙값 −0.41%(왜도 구동) → **미달 → 사전 등록 결정표대로 KOSPI·KOSDAQ 체크리스트 출시**.
+  > - **v2 (미사용 홀드아웃 2022–23·2026 으로 검증, 사용자 결정)**:
+  >   - ✅ **제외 집단(고변동·과열·자금조달 공시·거래정지) 저조 — 홀드아웃 2.5년 −0.568%/10일, t −3.87, 음수 달 79%**. 세 구간·두 시장 모두 같은 방향. 이번 작업에서 표본 밖까지 성립한 유일한 규칙.
+  >   - ❌ 수급 동시 조건(개인−·외국인+·기관+) 증분: +0.047%, t 0.26 — 발견 구간 +0.33%p 재현 안 됨.
+  >   - ❌ 새 데이터 피처 8종(투신·금융투자·기타법인 수급, 신용잔고율·변화율, 프로그램매매, 목표가 상승여력·수정): 발견 통과 0.
+  > - 제품 함의: 스크리너의 단단한 가치 = "지금 피해야 할 종목과 그 이유". 매수 쪽은 체크리스트(조건별 실측값 + 과거 통계).
+  > 
+  > ## 변경
+  > - `lib/swing/` — rulebook(SSOT)·features·patterns(쌍바닥)·plan(손절/목표/사후 결과)·judge(등급) + audit·auditV2·candidates + `stats-v1.json`(147셀, 재실행 해시 동일) + 테스트.
+  > - `lib/api/kis/investor-flow.ts` — `fetchInvestorTradeDaily`·`…Detail`(FHPTJ04160001, 개인·외국인·기관계·연기금·사모 + 세부 주체, 엄격 파싱·상장 전 채움 행 제거). `lib/api/dart/disclosure.ts` — `fetchMajorReports`. 앱 라우트 미사용(PR-2 가 씀).
+  > - `lib/signal/levels/swingLevels.ts` — 인덱스 반환 `swingLowPoints`(기존 동작 불변). `neweyWestT` 를 `directionDiagnosis.ts` 로 이동.
+  > - `scripts/swing/collect.mts`(KIS·DART 조회 전용 수집, 캐시 gitignore) · `audit.mts`(v1) · `audit-v2.mts`(v2).
+  > - 문서: `docs/prd/swing-judgment.md`(시리즈 PRD + 결정 기록), 사전 등록·결과 v1·v2, `docs/qa/swing-rulebook.md`.
+  > 
+  > ## 검증
+  > - `npm test` 1,652 통과 · `typecheck` 0 · `lint` 에러 0(경고 3건은 기존 스크립트)
+  > - 사전 등록 커밋 → 수익률 계산 → 결과 커밋 순서: v1 `56e97a1` → `b813039`, v2 `0b1307b` → `3a10721` (동결 코드 변경 없음)
+  > - 재실행 결과(v1 발견·v2 홀드아웃·과거 통계) 해시 동일
+  > - 수집: 일봉 2,534 · 수급/세부/신용/프로그램/투자의견 각 2,445, 주문 API 0
+  > 
+  > ## 다음 작업
+  > - PR-2 `swing-live-engine`: 매일 07:20 KST 스크리너(GHA→Vercel 배치 크론), `swing_judgments` 저장(유니버스 전 종목 = 전진 검증 데이터), `/api/swing/screener`·`/api/swing/judgment/[ticker]` BFF. 체크리스트 모드 + 제외 사유 우선.
+  > - PR-2b(dev-manager-bot) Slack 봇 계약 전환 → PR-3 `swing-ui`(`/swing`, 판정 카드, DESIGN.md) → PR-4 AI 뉴스 노트 → PR-5 기존 12에이전트 파이프라인 정리.
+  > - 홀드아웃은 소진됨 — 규칙 변경(예: 기타법인 순매수 v3 후보)은 2026-11 이후 전진 데이터로만 확인.
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - PR-2 `swing-live-engine`: 매일 07:20 KST 스크리너(GHA→Vercel 배치 크론), `swing_judgments` 저장(유니버스 전 종목 = 전진 검증 데이터), `/api/swing/screener`·`/api/swing/judgment/[ticker]` BFF. 체크리스트 모드 + 제외 사유 우선.
+  - PR-2b(dev-manager-bot) Slack 봇 계약 전환 → PR-3 `swing-ui`(`/swing`, 판정 카드, DESIGN.md) → PR-4 AI 뉴스 노트 → PR-5 기존 12에이전트 파이프라인 정리.
+  - 홀드아웃은 소진됨 — 규칙 변경(예: 기타법인 순매수 v3 후보)은 2026-11 이후 전진 데이터로만 확인.
+
+### 2026-11-01 — [PR-2/5] 라이브 스윙 판정 — 07:20 스크리너·압축 저장·조회 API (#398)
+
+- **slug**: `swing-live-engine` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/398
+- **요약**: [PR-2/5] 라이브 스윙 판정 — 07:20 스크리너·압축 저장·조회 API
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 스윙 규칙서 swing-v1(PR-1, 결정론 엔진 `lib/swing`)을 라이브로 돌린다. **매일 07:20 KST 전 거래일 확정 데이터로 전 종목 판정·저장**하고, 목록·종목 상세 조회 API 를 연다. LLM 호출 0. **화면 변화 없음**(UI 는 PR-3).
+  > 
+  > PR-1 결과(체크리스트 출시, 표본 밖까지 성립한 건 제외 규칙뿐)를 반영해 계획보다 가볍게 만들었다 — 압축 열만 저장, 상세는 같은 엔진으로 즉시 계산 + KV 캐시, 5·10일 결과 채우기는 오프라인 감사로.
+  > 
+  > ## 변경
+  > - `lib/server/swing/compute.ts` — `computeSwingJudgment`: 스크리너·즉시 판정 **공용**. KIS 일봉(1차 거르기 1콜 → 통과 시 3콜) + 수급 1콜 + DART 시장 전체(45일, KV 캐시) → `judgeSwing`. 입력 해시.
+  > - `app/api/cron/swing-screener` — 거래일 t = KOSPI 지수 마지막 봉, 230초 예산 구간 처리 + `next` 이어받기, 완료 마커 skip, `finalize`(실패 ≤ 2%). KIS 페이서(초당 8회 이하, 일시 오류 재시도).
+  > - `app/api/swing/screener`(최신 거래일, `flow`·`excluded`·`all`, ADV20 순 50행) · `app/api/swing/judgment/[ticker]`(즉시 계산·36시간 캐시 + 과거 통계 셀 + 저장 행 해시 대조 + 시장경보 오버레이).
+  > - `docs/sql/swing-judgments.sql`(수동 1회 적용) · `.github/workflows/swing-screener.yml`(07:20 + 08:20·09:20 재시도).
+  > - PRD PR-2 AC + **#371 예외 결정**(LLM 0·다음 날 07:20·호출 상한). AGENTS.md 에 `lib/swing` 도메인.
+  > 
+  > ## 검증
+  > - `npm test` 1,668 통과 · `typecheck` 0 · `lint` 에러 0
+  > - **라이브 vs 오프라인 정합**: 같은 날(2026-10-30) 4종목(삼성전자·SK하이닉스·에코프로비엠·알테오젠) 입력 해시·판정 **완전 일치** → 백테스트 과거 통계를 라이브 판정에 그대로 붙여도 된다는 근거
+  > - 로컬 dev `/api/swing/judgment/005930` 200(첫 7.0초·캐시 0.4초), 미국 종목 404 한글 안내, 목록 API 빈 상태 정상
+  > - QA `docs/qa/swing-live-engine.md` — AC-2.7(prod 적용)만 승인 대기
+  > 
+  > ## prod 적용 순서 (사용자 승인 필요)
+  > 1. Supabase SQL Editor 에서 `docs/sql/swing-judgments.sql` 1회 실행
+  > 2. 머지 → Vercel 배포
+  > 3. Actions `swing-screener` `workflow_dispatch` 1회 → `select count(*) from swing_judgments where trade_date = '…'` 확인
+  > 
+  > ## 다음 작업
+  > - prod 적용(위 3단계) 후 다음 영업일 07:20 예약 실행 확인(GHA·KV 마커 `swing:screener:meta`).
+  > - PR-2b(dev-manager-bot) Slack 봇이 `/api/swing/judgment/{ticker}` 를 쓰도록 계약 전환.
+  > - PR-3 `swing-ui`: `/swing` 스크리너(수급 조건 목록 + **제외 종목·사유를 가장 눈에 띄게**) + 종목 판정 카드(조건별 실측값·과거 통계·체크리스트 모드 문구) + DESIGN.md.
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - prod 적용(위 3단계) 후 다음 영업일 07:20 예약 실행 확인(GHA·KV 마커 `swing:screener:meta`).
+  - PR-2b(dev-manager-bot) Slack 봇이 `/api/swing/judgment/{ticker}` 를 쓰도록 계약 전환.
+  - PR-3 `swing-ui`: `/swing` 스크리너(수급 조건 목록 + **제외 종목·사유를 가장 눈에 띄게**) + 종목 판정 카드(조건별 실측값·과거 통계·체크리스트 모드 문구) + DESIGN.md.
+
+### 2026-11-01 — feat(swing): 스윙 체크 화면 — /swing 스크리너 + 종목 카드 [PR-3/5] (#399)
+
+- **slug**: `swing-ui` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/399
+- **요약**: feat(swing): 스윙 체크 화면 — /swing 스크리너 + 종목 카드 [PR-3/5]
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 스윙 규칙서 swing-v1 판정(PR-2 가 매일 07:20 KST 저장)을 화면에 낸다. PR-1 검증 결과대로 **체크리스트 모드** — 매수 추천이 아니라 "조건이 몇 개 맞는지, 지금 피해야 할 이유가 있는지"를 숫자로 보여 준다. 표본 밖까지 성립한 유일한 규칙인 **주의(제외) 사유**를 가장 눈에 띄게 둔다.
+  > 
+  > ## 변경
+  > - **`/swing` 스크리너** — 탭 3개(수급 조건 충족 · 주의 종목 · 전체) × 시장(전체 · KOSPI · KOSDAQ). 탭 상태는 URL 쿼리(`?tab=`·`?market=`)라 종목 상세에 갔다 뒤로 와도 유지. 거래대금 순(PRD OQ-2 권고), 행마다 "충족 n/7"·연기금 순매수·국면 칩, 주의 종목은 사유 칩.
+  > - **종목 상세 스윙 체크 카드(국내)** — 기존 4축 시그널 요약 자리를 대체(미국 종목은 기존 유지). 주의 사유(실측값 + 기준값 + 그 상태의 과거 통계) → 조건별 실측값(수급 금액 = S × ADV20, 억 원) → 참고 지지·저항(호가 단위)·2주 통상 변동폭 → 과거 통계(n ≥ 30 일 때만) → 면책.
+  > - **내비** "AI 분석"(/analyze) → "스윙 체크"(/swing). /analyze 는 PR-5 까지 URL 로만 접근.
+  > - 클라이언트 계층: `lib/api/swing/*` · `hooks/swing/useQuerySwing*` · `queryKeys.swing` · `queryConfig.swing` · `lib/copy/swing/labels.ts`. 조건 비트 헬퍼는 `lib/swing/itemBits.ts` 로 옮겨 서버·화면 공용(기존 import 경로는 재노출로 유지).
+  > - 미지원 종목 404 문구 정정 — 국내 ETF 에 "국내 종목만 지원"은 틀린 안내라 "KOSPI·KOSDAQ 상장 주식만(ETF·ETN·해외 제외)".
+  > - DESIGN.md `docs/design/swing-ui.md` — 기존 토큰만(신규 색·타이포·spacing 0), lint 0/0.
+  > 
+  > ## 검증
+  > - `vitest` 1,683 통과 · `tsc` 0 · `lint` 에러 0 · `next build` 통과(`/swing` 정적 프리렌더)
+  > - 카피 테스트: 주의 사유·조건 실측값 문장, 과거 통계 문장, **체크리스트 모드 금지어 가드**(매수 후보·추천·확실·손절가·목표가 등), 탭 URL 매핑
+  > - 390×844 · 1440×900 캡처(prod 데이터 2026-10-30): 수급 조건 충족 3종목, KOSDAQ 주의 종목 50행, 빈 목록, 삼성전자 고변동 주의 카드(ATR 7.0% vs KOSPI 4.97%, 과거 16,674건 −0.48%p), 한국가스공사 충족 5/7 카드, ETF 404, 미국 종목 카드 없음
+  > - QA `docs/qa/swing-ui.md` — 캡처 중 고친 것 4건(천 단위·호가 단위·줄표·빈 목록 문구)
+  > 
+  > ## 다음 작업
+  > - PR-2b(dev-manager-bot): Slack 봇이 `/api/swing/judgment/{ticker}` 를 쓰도록 계약 전환(체크리스트 모드 문구).
+  > - PR-4 `swing-ai-note`: 뉴스·공시 수집(고정 JSON) + 해설 검증기, 사용자 요청 시 큐 → 로컬 워커. 판정 불가침.
+  > - PR-5 `swing-retire-legacy`: 12에이전트 파이프라인 삭제·테이블 동결·`/analyze` → `/swing` 리다이렉트. 이때 `SegmentedTabs` 를 `components/ui/` 로 이동.
+  > - 후속(미룸): 판정 레벨 차트 오버레이 — 체크리스트 모드에선 카드 숫자로 충분, 필요해지면.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - PR-2b(dev-manager-bot): Slack 봇이 `/api/swing/judgment/{ticker}` 를 쓰도록 계약 전환(체크리스트 모드 문구).
+  - PR-4 `swing-ai-note`: 뉴스·공시 수집(고정 JSON) + 해설 검증기, 사용자 요청 시 큐 → 로컬 워커. 판정 불가침.
+  - PR-5 `swing-retire-legacy`: 12에이전트 파이프라인 삭제·테이블 동결·`/analyze` → `/swing` 리다이렉트. 이때 `SegmentedTabs` 를 `components/ui/` 로 이동.
+  - 후속(미룸): 판정 레벨 차트 오버레이 — 체크리스트 모드에선 카드 숫자로 충분, 필요해지면.
+
+### 2026-11-01 — feat(swing): AI 뉴스·공시 정리 노트 + 봇 토큰 경로 [PR-4/5] (#400)
+
+- **slug**: `swing-ai-note` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/400
+- **요약**: feat(swing): AI 뉴스·공시 정리 노트 + 봇 토큰 경로 [PR-4/5]
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > AI 는 **수집·요약만** 한다는 재구축 원칙의 마지막 조각. 종목 스윙 체크 카드에 "최근 뉴스·공시 (AI 정리)" 섹션을 붙인다 — 사용자가 누를 때만 로컬 AI 워커가 웹 검색 1회로 최근 30일 기사·공시를 고정 JSON 으로 모으고, 서버 검증기를 통과한 항목만 보여 준다. **판정(조건 충족·주의 사유)에는 쓰지 않고, 노트 경로는 판정 저장소를 아예 모른다(테스트로 고정).**
+  > 
+  > 함께: Slack 봇(PR-2b)이 새 판정 API 를 부르면 로컬 로그인 게이트에 401 로 막히는 문제를 찾아, 프록시에 **봇 전용 토큰 경로**(판정 조회 GET 한 경로만)를 넣었다 — PR 수를 늘리지 않으려고 여기에 동봉.
+  > 
+  > ## 변경
+  > - `docs/sql/swing-ai-notes.sql` — 노트 테이블이 곧 큐(pending → 워커 claim → done/failed). 등급·가격 컬럼 없음. **수동 1회 적용 필요.**
+  > - `lib/swing/note.ts` `validateSwingNote` — 최근 30일·http(s) URL·분류/방향/중요도 enum·요약의 권유·단정 표현 제거·(URL+제목) 중복 제거·최대 10건.
+  > - `lib/server/swing/noteStore.ts`(요청: 진행 중·6시간 안 완료면 재사용, 대기 20건 상한) · `noteRunner.ts`(CLI 1회 + 닫는 괄호 누락 1회 보정) · `scripts/analysisWorker.ts` 남는 슬롯에서 노트 처리.
+  > - `/api/swing/note/[ticker]` GET·POST(prod 로그인 필요, 상한이면 429).
+  > - 카드 `SwingNoteSection` — 없음(요청 버튼)·처리 중(안내 + 10초 폴링)·완료(제목 링크·요약·날짜·출처·분류·방향·중요 배지·정리 시각).
+  > - `proxy.ts` 봇 경로 — `GET /api/swing/judgment/<ticker>` + `Authorization: Bearer ${SWING_BOT_TOKEN}`(32자 이상, 미설정이면 꺼짐). 다른 경로·메서드는 그대로 게이트.
+  > - 해설 에이전트는 뺐다 — 카드의 조건별 실측값 문장이 이미 코드 해설이라, LLM 해설은 숫자 위조 위험만 늘린다.
+  > 
+  > ## 검증
+  > - `vitest` 1,706 통과 · `tsc` 0 · `lint` 에러 0 · `next build` 통과
+  > - **실제 CLI 스모크 2회**(DB 쓰기 없음): 한국가스공사 235초 — 응답 끝 `}` 누락으로 실패 → 보정 추가. 삼성전자 260초 — 같은 기사에서 뽑은 다른 사실이 URL 중복으로 빠짐 → 기준을 URL+제목으로. 이후 3건 모두 통과.
+  > - 노트 섹션 세 상태 390×844 캡처(가짜 응답 + 실측 항목). 테이블 미적용 상태에선 섹션만 "불러오지 못했어요", 카드 나머지 무회귀.
+  > - 프록시 테스트 4건(맞는 토큰만 통과, 다른 경로·POST·하위 경로·틀린/짧은/미설정 토큰은 게이트).
+  > - QA `docs/qa/swing-ai-note.md`
+  > 
+  > ## 머지 후 사용자 작업
+  > 1. Supabase SQL Editor 에서 `docs/sql/swing-ai-notes.sql` 1회 실행
+  > 2. 노트를 쓰려면 로컬 `npm run all`(또는 `npm run analyze:worker`)
+  > 3. 봇 연동 시 `SWING_BOT_TOKEN`(32자 이상) 을 프론트 `.env.local` 과 봇 env 에 같은 값으로(봇이 prod 를 부르면 Vercel env 에도)
+  > 
+  > ## 다음 작업
+  > - PR-2b(dev-manager-bot 레포 세션): `analyze.py` 가 `GET /api/swing/judgment/{ticker}` 를 `Authorization: Bearer <SWING_BOT_TOKEN>` 으로 호출, `formatter.py` 는 체크리스트 모드 문구(충족 n/7·주의 사유 실측값·참고 레벨·면책, 긍정 반응 이모지 없음).
+  > - PR-5 `swing-retire-legacy`(봇 PR 머지 뒤): 12에이전트 파이프라인 삭제·`ai_analysis_decisions`·`signal_scorecard` 쓰기 동결·`/analyze` → `/swing`·`SegmentedTabs` 를 `components/ui/` 로 이동.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - PR-2b(dev-manager-bot 레포 세션): `analyze.py` 가 `GET /api/swing/judgment/{ticker}` 를 `Authorization: Bearer <SWING_BOT_TOKEN>` 으로 호출, `formatter.py` 는 체크리스트 모드 문구(충족 n/7·주의 사유 실측값·참고 레벨·면책, 긍정 반응 이모지 없음).
+  - PR-5 `swing-retire-legacy`(봇 PR 머지 뒤): 12에이전트 파이프라인 삭제·`ai_analysis_decisions`·`signal_scorecard` 쓰기 동결·`/analyze` → `/swing`·`SegmentedTabs` 를 `components/ui/` 로 이동.
+  - (리뷰 보강) 사용자: Supabase SQL `docs/sql/swing-ai-notes.sql` 1회 실행 — 그 전엔 카드의 노트 섹션만 "불러오지 못했어요".
+  - (리뷰 보강) PR-5 주의: 노트 처리는 `scripts/analysisWorker.ts` 루프 안에 있다 — 분석 파이프라인을 걷어내도 워커 루프·노트 경로는 남겨야 한다.
+  - (리뷰 보강) CLI 하드닝: 노트·분석가 CLI 는 이 PR 에서 로컬 도구 차단(`--disallowedTools`)·임시 폴더 실행으로 막았다. 워크벤치 어댑터(`app/api/workbench/_adapters/claudeCli.ts`)는 웹 도구가 없어 그대로 — 필요하면 같은 규칙 적용. 자식 프로세스 env 에 `.env.local` 비밀이 그대로 들어가는 점은 도구 차단으로 막혀 있지만, env 걸러 넘기기는 후속 검토.
+
+### 2026-11-02 — refactor(swing): 기존 AI 종합분석 파이프라인 삭제 [PR-5/5] (#401)
+
+- **slug**: `swing-retire-legacy` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/401
+- **요약**: refactor(swing): 기존 AI 종합분석 파이프라인 삭제 [PR-5/5]
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 스윙 판정 재구축의 마지막 단계 — **기존 AI 종합분석(12에이전트 토론·PM 판정) 파이프라인을 걷어낸다.** 사용자 결정(2026-11-02): 마지막 판정이 9월 2일, 채점 대기 0건이라 지금 삭제. Slack 봇 전환(PR-2b)은 하지 않고(당분간 봇 미사용), 오픈베타 조건은 스크리너 기록이 8주쯤 쌓이면 스윙 기준으로 다시 제안한다.
+  > 
+  > 삭제 경계는 탐색 에이전트로 import·`vi.mock`·동적 import·문자열 경로를 끝까지 추적해 정했다 — 단타·시황 분석·스윙 AI 노트가 같이 쓰는 모듈은 남겼다.
+  > 
+  > ## 변경
+  > - **삭제(188파일)**: 분석 SSE·저장 결론·enqueue·usage·worker-status 라우트, A/B 하니스, 채점 크론·`/api/scorecard/*`·`score-decisions.yml`, `/dashboard/scorecard`, 분석 패널·`/analyze` 카드·토큰 대시보드, 종목 화면 AI 판정 스트립·차트 AI 레벨 오버레이·헤더 "AI 종합분석" 버튼, 홈 AI 밴드, 마이페이지 "내 분석", 12에이전트 프롬프트, 결정·채점·큐·하트비트·동시성 게이트·사용량 저장소, 판정 보조(thesisBreach·decisionStaleness·validateReentry 등).
+  > - **유지**: `/api/stock/ai-analysis/providers`(단타 AI 판단이 씀), `agentCli`·`claudeAgent`·`detectCli`·`cliPaths`·`parseLooseJson`, 로컬 워커(스윙 AI 노트 전용으로 축소), `lib/signal`(미국 종목 요약·단타).
+  > - **옮김**: 감사 통계 함수 → `lib/utils/stats.ts`(스윙·신호 감사가 씀, 테스트 동반), `SegmentedTabs` → `components/ui/`, 비용·토큰 포맷 → `components/paperTrading/format.ts`.
+  > - `/analyze` → `/swing` 리다이렉트, `/dashboard/scorecard` → 404. 수급 크론(`flow-snapshot`)은 채점 단계를 빼고 적립만. 프록시의 옛 SSE matcher 예외 제거.
+  > - 의존성 정리: react-markdown·remark-gfm·@tailwindcss/typography(101 패키지 감소), 안 쓰는 CSS 80줄, `lib/types/stock/aiAnalysis.ts` 는 남은 5개 타입만.
+  > - README·AGENTS.md·`.env.example` 갱신.
+  > 
+  > ## 검증
+  > - `vitest` 1,249 통과(옛 파이프라인 테스트는 코드와 함께 삭제) · `tsc` 0 · `lint` 에러 0 · `next build` 통과
+  > - dev 서버: `POST /api/stock/ai-analysis` 404 · providers 200 · `/analyze` → `/swing` · `/dashboard/scorecard` 404
+  > - Playwright 390×844: 홈·종목(KR·US)·마이페이지·관심종목·단타·`/swing` 모두 정상, "AI 종합분석" 진입점 0, 페이지 오류 0
+  > - 워커(노트 전용) 기동·폴링 확인
+  > - QA `docs/qa/swing-retire-legacy.md` — 동결 테이블 행 수(67·130)는 머지 뒤 확인
+  > 
+  > ## 다음 작업
+  > - 머지 뒤: `ai_analysis_decisions`·`signal_scorecard` 행 수 불변(67·130) 확인.
+  > - **스크리너 예약 실행 지연**: GitHub Actions 예약이 이 저장소에서 5~7시간 늦게 도는 것을 확인(`score-decisions` 08:10 UTC 예약 → 13:21~15:33 UTC 실행). 07:20 KST 스크리너도 같은 지연이면 장 시작 전에 목록이 없다 — 트리거 방식 결정 필요(외부 스케줄러 또는 라우트 자체 이어달리기 + Vercel Cron).
+  > - 오픈베타 조건: 스크리너 기록 8주(≈2026-12 말) 뒤 스윙 기준으로 재제안.
+  > - Slack 봇: 다시 쓰게 되면 봇 레포에서 `GET /api/swing/judgment/{ticker}` + `SWING_BOT_TOKEN` 으로 전환(프론트 토큰 경로는 준비됨).
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - **(최우선) 스크리너 예약 실행 지연**: GitHub Actions 예약이 이 저장소에서 5~7시간 늦게 돈다(`score-decisions` 08:10 UTC 예약 → 13:21~15:33 UTC 실행). 2026-11-02(월) 09:54 KST 기준 오늘 `swing-screener` 예약 3회(22:20·23:20·00:20 UTC)가 하나도 시작되지 않았다(기록은 11-01 수동 1회뿐) — 같은 지연이면 장 시작 전에 목록이 없다. 트리거 방식 결정 필요.
+  - 머지 뒤: `ai_analysis_decisions`·`signal_scorecard`·`ai_analysis_queue` 행 수 불변(67·130·117) 확인.
+  - 로컬: main 을 받은 뒤 `npm run all` 을 재기동(옛 워커 프로세스는 재시작 전까지 옛 큐를 계속 폴링한다).
+  - 오픈베타 조건: 스크리너 기록 8주(≈2026-12 말) 뒤 스윙 기준으로 재제안.
+  - 사이트 설명 문구(`lib/copy/site.ts` "AI 기반 매수·매도 판단 보조 서비스")가 이제 사실과 다르다 — OQ-3(유사투자자문 문구)과 함께 정리.
+  - Slack 봇: 다시 쓰게 되면 봇 레포에서 `GET /api/swing/judgment/{ticker}` + `SWING_BOT_TOKEN` 으로 전환(프론트 토큰 경로는 준비됨).
+
+### 2026-11-02 — ci(swing): 스크리너 예약을 자정 이후 매시로 — GitHub 예약 지연 대응 (#402)
+
+- **slug**: `swing-screener-schedule` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/402
+- **요약**: ci(swing): 스크리너 예약을 자정 이후 매시로 — GitHub 예약 지연 대응
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 스윙 스크리너 예약을 **07:20 KST 1회(+재시도 2회) → 01:20~09:20 KST 매시**로 바꾼다. GitHub 예약이 이 저장소에서 5~7시간 늦게 시작해서, 그대로 두면 장 시작 전에 목록이 없다.
+  > 
+  > ## 근거(실측)
+  > - `score-decisions` 는 10-18 이후 `10 8 * * 1-5`(08:10 UTC) 예약인데 실제 시작은 매일 13:21~15:33 UTC.
+  > - 오늘(11-02 월) `swing-screener` 07:20·08:20·09:20 KST 예약 3회가 09:54 KST 까지 하나도 시작하지 않았다(기록은 11-01 수동 실행 1회뿐). 오늘은 이미 처리된 거래일(10-30)이라 영향 없지만, 내일부터 문제가 된다.
+  > 
+  > ## 변경
+  > - 예약: `20 16-23 * * 0-4` + `20 0 * * 1-5`. 처음 끝까지 돈 1회만 처리하고 나머지는 route 가 `skip:"done"`(완료 마커). `cancel-in-progress: false` 라 늦게 온 트리거가 진행 중 실행을 끊지 않는다.
+  > - 입력은 전 거래일 확정 데이터라 몇 시에 돌든 결과가 같다. 하루 처리량(KIS 약 7천 콜)도 그대로.
+  > - 새벽(07시 전 KST)에 KIS 가 막혀 실패하면 성공 종료하고 다음 예약에 맡긴다(매일 실패 메일 방지). 07시 이후 실패는 그대로 실패.
+  > - PRD OQ-1(#371 예외) 문구 갱신. PR-5 QA 의 AC-5.6(동결 테이블 행 수 67·130·117 불변) 통과 기록.
+  > 
+  > ## 검증
+  > - YAML 파싱(js-yaml) 정상, 새벽 판정 스크립트(08·09 8진수 함정 포함) 정상.
+  > - QA `docs/qa/swing-screener-schedule.md` — 실제 예약 실행은 머지 뒤 다음 영업일 새벽에 확인.
+  > 
+  > ## 다음 작업
+  > - 머지 뒤 다음 영업일(11-03 화) `gh run list --workflow swing-screener.yml` 로 첫 예약 실행 시각·완료 여부 확인 → 여전히 08:30 KST 넘게 늦으면 외부 스케줄러(QStash·cron-job.org 등) + 라우트 자체 이어달리기로 전환 검토.
+  > - 오픈베타 조건: 스크리너 기록 8주(≈2026-12 말) 뒤 스윙 기준으로 재제안.
+  > - 사이트 설명 문구(`lib/copy/site.ts`)를 스윙 체크 기준으로 정리(OQ-3 과 함께).
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - 머지 뒤 다음 영업일(11-03 화) `gh run list --workflow swing-screener.yml` 로 첫 예약 실행 시각·완료 여부 확인 → 여전히 08:30 KST 넘게 늦으면 외부 스케줄러(QStash·cron-job.org 등) + 라우트 자체 이어달리기로 전환 검토.
+  - 오픈베타 조건: 스크리너 기록 8주(≈2026-12 말) 뒤 스윙 기준으로 재제안.
+  - 사이트 설명 문구(`lib/copy/site.ts`)를 스윙 체크 기준으로 정리(OQ-3 과 함께).
+
+### 2026-11-02 — feat(swing): 스윙 체크 목록 조건 매트릭스 — 충족·불리 신호·기준 말풍선 (#403)
+
+- **slug**: `swing-matrix` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/403
+- **요약**: feat(swing): 스윙 체크 목록 조건 매트릭스 — 충족·불리 신호·기준 말풍선
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 스윙 체크 목록을 조건 매트릭스 표로 바꾼다(사용자 피드백: 어떤 조건이 충족됐는지 안 보임·직관성·전문성). ● 충족 / ▲ 불리한 신호 / ○ 해당 없음, 열 이름 말풍선으로 기준, 상단 요약(N종목 중 충족·주의 비율).
+  > 
+  > ## 변경
+  > - components/swing/SwingScreenerTable (데스크톱 표·모바일 압축 행·범례·조건 기준 펼침), SwingScreenerRow 삭제.
+  > - 불리한 신호 비트(표시 전용) — items 정수 위쪽 비트, 스키마 변경 없음. 종목 카드 체크리스트에도 ▲ 불리.
+  > - /api/swing/screener 에 counts(전체·수급 충족·주의).
+  > - 열 이름 쉬운 말(개인 매도·외국인 매수·기관 매수·연기금 매수 / 지지선·추세·골든크로스·쌍바닥), 충족 점 색 signal-done.
+  > 
+  > ## 검증
+  > - swing 테스트 134 통과 · tsc 0 · lint 에러 0 · 1440/390 캡처(말풍선·펼침) · QA docs/qa/swing-matrix.md
+  > 
+  > ## 다음 작업
+  > - 오늘 밤 01:20~ 예약 집계 결과(11-02 기준일·수급 ▲ 표시) 확인.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - 오늘 밤 01:20~ 예약 집계 결과(11-02 기준일·수급 ▲ 표시) 확인.
+
+### 2026-11-02 — feat(swing): 차트 지지·저항선, 목록 정렬·순매수 금액, 점검 시간 축약 카드 (#404)
+
+- **slug**: `swing-ui-followups` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/404
+- **요약**: feat(swing): 차트 지지·저항선, 목록 정렬·순매수 금액, 점검 시간 축약 카드
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 스윙 화면 후속 3건(사용자 요청): 종목 차트에 참고 지지·저항선, 목록 정렬(충족 많은 순)·수급 순매수 금액, KIS 점검 시간 종목 카드 축약 표시.
+  > 
+  > ## 변경
+  > - 차트: 스윙 참고 지지(초록)·저항(앰버) 점선+라벨, 옵션 '스윙 지지·저항'(기본 ON).
+  > - 목록: 정렬 토글(URL ?sort=met, 서버 정렬), 수급 칸 아래 최근 5일 순매수(억 원) — swing_judgments.flow(jsonb) 열(SQL 적용 완료).
+  > - 카드: 즉시 계산 실패 시 503 에 저장 행 동봉 → 충족·불리·주의 사유 축약 + 다시 시도.
+  > 
+  > ## 검증
+  > - 테스트·타입·린트 통과, 차트·목록 캡처(1440·390), QA docs/qa/swing-ui-followups.md
+  > 
+  > ## 다음 작업
+  > - 내일 아침: 01:20~ 예약 집계로 11-02 기준일·순매수 금액·수급 ▲ 표시 확인.
+  > - 점검 시간(밤) 종목 카드 축약 표시 실제 확인.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - 내일 아침: 01:20~ 예약 집계로 11-02 기준일·순매수 금액·수급 ▲ 표시 확인.
+  - 점검 시간(밤) 종목 카드 축약 표시 실제 확인.
+
+### 2026-11-02 — feat(swing): 종목 헤더 '스윙 체크' 버튼 + 사이드 패널 (#405)
+
+- **slug**: `swing-check-panel` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/405
+- **요약**: feat(swing): 종목 헤더 '스윙 체크' 버튼 + 사이드 패널
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 종목 상세 헤더(옛 AI 종합분석 자리)에 '스윙 체크' 버튼 — 상태 칩(충족 n/7·주의) + 누르면 사이드 패널(데스크톱 오른쪽 절반, 모바일 아래 시트)에 체크 결과와 AI로 정리하기. 스크롤 없이 바로 보이게(사용자 피드백).
+  > 
+  > ## 변경
+  > - components/swing/SwingCheckButton(파란 채움 pill + ›), SwingCheckPanel(포털·배경·Esc·뒤로가기 닫기·스크롤 잠금), StockHeader 배선.
+  > - 카드 제목 id useId(페이지·패널 동시 렌더).
+  > 
+  > ## 검증
+  > - 1440·390 캡처, tsc·lint, QA docs/qa/swing-check-panel.md
+  > 
+  > ## 다음 작업
+  > - 페이지 아래 스윙 체크 카드를 요약 한 줄 + '자세히 보기'로 줄일지 결정.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - 페이지 아래 스윙 체크 카드를 요약 한 줄 + '자세히 보기'로 줄일지 결정.
+
+### 2026-11-02 — feat(swing): 스윙 체크 패널 가독성 + 페이지 아래 카드 축약 (#406)
+
+- **slug**: `swing-panel-readability` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/406
+- **요약**: feat(swing): 스윙 체크 패널 가독성 + 페이지 아래 카드 축약
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 스윙 체크 사이드 패널이 "섹션 구분이 약하고 검정 텍스트 나열이라 어떤 데이터인지 알기 어렵다"는 피드백 반영.
+  > 
+  > - **패널 구간화**: 조건 체크 / 참고 가격대 / 과거 비슷한 조건의 10일 뒤 / 최근 뉴스·공시 — 굵은 구간 제목
+  > - **조건 체크**: 수급(최근 5일)·가격·추세 두 묶음, 줄마다 이름 + 실측값 + 상태 칩(충족 초록 · ▲ 불리 앰버 · 미충족 회색)
+  > - **참고 가격대·과거 통계**: 숫자 3칸 타일(지지·저항 점 색 = 차트 점선 색 / 표본·오른 비율·전체 대비 평균)
+  > - **뉴스**: 기사별 카드(방향·분야·중요 칩, 날짜 우측)
+  > - **종목 페이지 아래 카드 축약**: 한 줄 요약(충족 n/7 + 충족 조건 + 주의 사유 + 기준일) + "자세히 보기" → 같은 사이드 패널
+  > 
+  > 판정 로직·API 변경 없음(표시만).
+  > 
+  > ## 검증
+  > - 1440·390 Playwright 캡처(한국가스공사), 자세히 보기 → dialog 1개
+  > - tsc 0 · lint 0 · vitest 1252 통과
+  > - QA: `docs/qa/swing-panel-readability.md`
+  > 
+  > ## 다음 작업
+  > - 11-03 아침 첫 매시 스크리너 실행 확인(거래일 11-02 행·순매수 금액·▲ 불리 표시·야간 축약 카드)
+  > - 사이트 설명 문구(lib/copy/site.ts) — OQ-3 와 함께
+  > - 오픈베타 조건 재제안 — 스크리너 데이터 약 8주 뒤(12월 말)
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - 11-03 아침 첫 매시 스크리너 실행 확인(거래일 11-02 행·순매수 금액·▲ 불리 표시·야간 축약 카드)
+  - 사이트 설명 문구(lib/copy/site.ts) — OQ-3 와 함께
+  - 오픈베타 조건 재제안 — 스크리너 데이터 약 8주 뒤(12월 말)
+
+### 2026-11-07 — feat(swing): 시장 추세 표시(지수 5·60) + 운영자 사후 성적 패널 (#407)
+
+- **slug**: `swing-forward-trend` · **author**: @HY0118
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/407
+- **요약**: feat(swing): 시장 추세 표시(지수 5·60) + 운영자 사후 성적 패널
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 요약
+  > 이평선 교차 백테스트 검토 후속 두 가지.
+  > 
+  > 1. **시장 추세 표시(/swing, 표시 전용)** — KOSPI·KOSDAQ 지수 EMA5 vs EMA60 상태 칩(▲ 상승 / ▼ 하락 + 시작일) + "기준" 펼침 설명.
+  >    - 근거(우리 캐시 2021-01~2026-10, 왕복 0.28%): 지수 5·60 비보유가 최대낙폭 축소(KOSPI −40% → −27.5%). 개별 종목·골든크로스 직후에는 효과 없음(초과 −0.59%p, t −2.6) → 종목 판정에는 넣지 않음.
+  >    - 계산: `lib/swing/marketTrend.ts`(순수) + `lib/server/swing/marketTrend.ts`(KV 거래일 캐시 36h). 크론 마무리에서 미리 채우고, 비어 있으면 목록 응답 뒤(`after`)에 채움. KIS 초당 한도 대응(시장 사이 대기 + 1회 재시도).
+  > 2. **운영자 사후 성적(/admin)** — 저장 종가끼리 비교(시세 API 추가 호출 없음), 묶음(최상위 등급·관심·수급 충족·5개 이상·주의 없음·주의·고변동·과열) × 1·5·10 거래일 뒤의 시장 대비 초과·이긴 비율.
+  >    - `lib/swing/forward.ts`(순수) + `/api/swing/forward`(requireAdminApi, KV 12h) + `SwingForwardPanel`.
+  >    - 오픈베타 기준 재제안(약 8주 뒤) 근거 데이터.
+  > 
+  > 판정 로직·규칙서 변경 없음.
+  > 
+  > ## 검증
+  > - 실지수: 11-05 기준 KOSPI 하락(10/7~) · KOSDAQ 하락(10/14~)
+  > - 실DB 3,059행으로 사후 성적 계산 확인, 비로그인 403
+  > - 1440·390 캡처, tsc 0 · lint 0 · vitest 1256 통과
+  > - QA: `docs/qa/swing-forward-trend.md` (관리자 패널 화면은 배포 후 /admin 에서 확인)
+  > 
+  > ## 다음 작업
+  > - 배포 후 /admin 사후 성적 패널 육안 확인(관리자 세션)
+  > - 월요일(11-09) 새벽 크론 마무리 로그에 trend=ok 확인
+  > - 약 8주 뒤(12월 말) 사후 성적 패널로 오픈베타 조건 재제안
+  > - v2 후보: 고변동 기준 상대화(그날 순위), 시장 추세 구간별 체크리스트 성적 사전 등록
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - 배포 후 /admin 사후 성적 패널 육안 확인(관리자 세션)
+  - 월요일(11-09) 새벽 크론 마무리 로그에 trend=ok 확인
+  - 약 8주 뒤(12월 말) 사후 성적 패널로 오픈베타 조건 재제안
+  - v2 후보: 고변동 기준 상대화(그날 순위), 시장 추세 구간별 체크리스트 성적 사전 등록
+
+### 2026-12-27 — feat: 검토 계정 이메일 로그인과 조회 권한 분리 (#408)
+
+- **slug**: `reviewer-login` · **author**: @devbob0701
+- **PR**: https://github.com/deeptrading-lab/trading-signal-frontend/pull/408
+- **요약**: feat: 검토 계정 이메일 로그인과 조회 권한 분리
+- **현재 상태**: QA 통과 · 리뷰·머지 대기 (이 항목은 QA 통과 시점에 자동 기록됨)
+- **PR 본문 발췌**:
+  > ## 변경 내용
+  > - 일반 사용자의 Google 승인 절차는 유지하고 사전 승인한 검토자 전용 이메일 폼을 추가합니다.
+  > - Supabase Auth에서 인증한 후 기존 세션 서명 방식을 사용합니다. 검토자 세션은 2시간 동안 허용된 시세·종목·스윙 화면과 조회 API만 사용합니다.
+  > - 개인 계정 정보와 인증 키는 저장소에 포함하지 않습니다.
+  > 
+  > ## 검증
+  > 타입 검사와 운영 빌드 성공. 전체 테스트 1,260개 통과, 3개 제외. 모바일·데스크톱 로컬 로그인과 로그아웃 확인. 기존 스크립트의 린트 경고 3개가 있습니다.
+  > 
+  > ## 다음 작업
+  > - 배포 후 운영 환경에서 검토용 로그인과 종목 상세 및 스윙 체크 조회를 확인합니다.
+  > - 검토가 끝나면 계정 승인을 해제합니다. 이미 발급한 세션은 최대 두 시간 후 만료됩니다.
+  > 
+- **다음 작업 후보** (PR 본문 기반, 절대적 지시 아님):
+  - 배포 후 운영 환경에서 검토용 로그인과 종목 상세 및 스윙 체크 조회를 확인합니다.
+  - 검토가 끝나면 계정 승인을 해제합니다. 이미 발급한 세션은 최대 두 시간 후 만료됩니다.

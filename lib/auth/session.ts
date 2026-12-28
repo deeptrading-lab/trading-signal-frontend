@@ -108,6 +108,7 @@ export async function signSession(nowMs: number = Date.now()): Promise<string | 
 export async function signIdentitySession(
   identity: { sub: string; email: string; role: SessionRole },
   nowMs: number = Date.now(),
+  ttlSeconds: number = SESSION_MAX_AGE_SECONDS,
 ): Promise<string | null> {
   const key = await importHmacKey();
   if (!key) return null;
@@ -116,7 +117,7 @@ export async function signIdentitySession(
   const payload: SessionPayload = {
     v: SESSION_TOKEN_VERSION_IDENTITY,
     iat,
-    exp: iat + SESSION_MAX_AGE_SECONDS,
+    exp: iat + ttlSeconds,
     sub: identity.sub,
     email: identity.email,
     role: identity.role,
