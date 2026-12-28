@@ -1,3 +1,4 @@
+import { recordLiquidationPoint } from "../dailyLoss";
 import { expect, it } from "vitest";
 import type { CandidateSnapshot, ProgramCandidate } from "@/lib/types/programTrading/programTrading";
 import { buyCandidates, closeSession, initialState, observePrices, startSession } from "../engine";
@@ -170,4 +171,55 @@ it("전 종목의 유효 시세로 평가손실 2%에 도달하면 손절가 미
   observePrices(state, new Map([["005930", { price: 96, at }], ["000660", { price: 100, at }]]), at);
   expect(state).toMatchObject({ running: false, positions: [], cash: 9800, lifecycle: { stopCause: "session-loss" } });
   expect(state.trades.slice(-2).map(t => t.reason)).toEqual(["kill", "kill"]);
+});
+
+it("일일 한도 평가 금액에 이미 매도한 종목과 보유 종목의 비용을 각각 한 번만 반영한다", () => {
+  const state = opened([ranked("005930", 100, 1), ranked("000660", 100, 2)], 10_000);
+  const at = now + 300_000;
+  observePrices(state, new Map([["005930", { price: 99, at }], ["000660", { price: 100, at }]]), at);
+  const before = structuredClone(state);
+  recordLiquidationPoint(state, at);
+  // 손실 50원 + 매도 비용 13원 + 잔여 평가액의 가상 매도 비용 13원
+  expect(state).toEqual({ ...before, liquidationPoints: [{ at, adjustedPct: -0.76 }] });
+  observePrices(state, new Map(), at + 300_000);
+  recordLiquidationPoint(state, at + 300_000);
+  expect(state.liquidationPoints).toHaveLength(1);
+});
+
+it("C/D는 시작 원금의 30%만 매수하고 D는 1·2위와 미상 몫을 재분배하지 않는다", () => {
+  const c = opened([], 1_000_000);
+  c.strategy = "C";
+  const d = opened([], 1_000_000);
+  d.strategy = "D";
+  const rows = [1, 2, 3, 4].map(i => ranked(String(i), 10_000, i));
+  buyCandidates(c, { ...c.candidates, status: "ready", rows: [rows[0]] }, now);
+  expect(c.positions[0].quantity).toBe(30);
+  buyCandidates(d, { ...d.candidates, status: "ready", rows: [...rows, { ...ranked("5", 10_000, 5), rank: undefined }] }, now);
+  expect(d.positions.map(p => [p.ticker, p.quantity])).toEqual([["3", 20], ["4", 20]]);
+  expect(d.cash).toBe(600_000);
+  buyCandidates(d, { ...d.candidates, rows: [ranked("6", 10_000, 6)] }, now);
+  expect(d.positions.at(-1)?.quantity).toBe(30);
+});
+
+it("재진입마다 관측 범위를 초기화하고 과거·중복 시세와 강제 정산가는 표본에서 제외한다", () => {
+  const state = opened([], 1_000_000);
+  state.strategy = "C";
+  const snapshot = { ...state.candidates, status: "ready" as const, rows: [ranked("X", 10000, 3)] };
+  buyCandidates(state, snapshot, now);
+  const price = (offset: number, price: number) => new Map([["X", { price, at: now + offset }]]);
+  observePrices(state, price(1000, 10100), now + 1000);
+  observePrices(state, price(1000, 10100), now + 1500);
+  observePrices(state, price(500, 8000), now + 1600);
+  observePrices(state, price(2000, 9900), now + 2000);
+  expect(state.trades[1].evidence?.excursion).toMatchObject({ samples: 2, high: 10100, low: 9900 });
+  buyCandidates(state, snapshot, now + 3000);
+  expect(state.positions[0].excursion).toEqual({ samples: 0, high: 10000, low: 10000 });
+  closeSession(state, new Map(), "manual", now + 4000);
+  expect(state.trades[3].evidence?.excursion?.samples).toBe(0);
+});
+
+it("마감 조회에서 받은 청산가까지 한 번만 관측한다", () => {
+  const state = opened([ranked("X", 10000, 3)]);
+  closeSession(state, new Map([["X", { price: 10400, at: now + 5000 }]]), "close", now + 5000);
+  expect(state.trades[1].evidence?.excursion).toMatchObject({ samples: 1, high: 10400, low: 10000 });
 });

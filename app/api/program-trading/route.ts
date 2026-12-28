@@ -6,7 +6,7 @@ import { allowsLocalProgram } from "@/lib/server/programTrading/localRequest";
 import { getLocalPaperRuntime } from "@/lib/server/programTrading/localPaperRuntime";
 import { readProgramAccount } from "@/lib/server/programTrading/accountIdentity";
 import { PROGRAM_ASSETS_COPY as A } from "@/lib/copy/programTrading/assets";
-import type { ProgramTradingAction, TradingState } from "@/lib/types/programTrading/programTrading";
+import { paperTracks, type ProgramTradingAction, type TradingState } from "@/lib/types/programTrading/programTrading";
 import { pickStockName } from "@/lib/utils/resolveStockName";
 
 export const runtime = "nodejs";
@@ -16,7 +16,7 @@ const headers = { "Cache-Control": "no-store" };
 const fail = (status: number, error: string) => NextResponse.json({ error }, { status, headers });
 
 async function respondWithState(state: TradingState) {
-  const tracks = state.challenger ? [state, state.challenger] : [state];
+  const tracks = paperTracks(state);
   const candidateNames = new Map(tracks.flatMap(t => t.candidates.rows).map(({ ticker, name }) => [ticker, name]));
   const seedNames = new Map<string, string | null>();
 
@@ -52,7 +52,7 @@ async function respondWithState(state: TradingState) {
     positions: track.positions.map(withStockName),
     trades: track.trades.map(withStockName),
   });
-  return NextResponse.json({ ...named(state), challenger: state.challenger && named(state.challenger) }, { headers });
+  return NextResponse.json({ ...named(state), challenger: state.challenger && named(state.challenger), c: state.c && named(state.c), d: state.d && named(state.d) }, { headers });
 }
 
 async function handle(request: NextRequest) {

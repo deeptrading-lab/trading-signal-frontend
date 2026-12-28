@@ -1,3 +1,4 @@
+import { dailyLossScenarios } from "../dailyLoss";
 import { expect, it } from "vitest";
 import type { PaperComparison } from "@/lib/types/programTrading/programTrading";
 import { assessMarket, recentComparison, weeklyComparisons } from "../comparison";
@@ -58,4 +59,43 @@ it("하루의 큰 이익을 빼면 순위가 뒤집히는 후보는 보류한다
   const result = weeklyComparisons([pair(0, 1, 9), pair(1, 1, 1.1), pair(2, 1, 1.1), pair(3, 1, 0.1), pair(4, 1, 0.1)])[0];
   expect(result.b.adjustedPct).toBeGreaterThan(result.a.adjustedPct);
   expect(result).toMatchObject({ candidate: null, sensitive: true, enough: true, b: { leads: 3 } });
+});
+
+it("일중 한도 도달 뒤 반등해도 첫 점검 가격을 보존하며 A/B와 다음 날을 독립 계산한다", () => {
+  const first = pair(0, -1, 1);
+  const second = pair(0, 2, -1);
+  second.startedAt = new Date(now + 60_000).toISOString();
+  second.a.finishedAt = second.b.finishedAt = new Date(now + 120_000).toISOString();
+  second.a.liquidationPoints = [{ at: now + 90_000, adjustedPct: -1.5 }];
+  const third = pair(0, -3, -1);
+  third.startedAt = new Date(now + 180_000).toISOString();
+  third.a.finishedAt = third.b.finishedAt = third.startedAt;
+  const rows = [third, second, first, pair(1)];
+  const before = structuredClone(rows);
+  const [next, day] = dailyLossScenarios(rows);
+  expect(day.a).toMatchObject({ stoppedAt: now + 90_000, limitedPct: expect.closeTo(-2.485), skipped: 1 });
+  expect(day.b.stoppedAt).toBeUndefined();
+  expect(day.b.actualPct).toEqual(day.b.limitedPct);
+  expect(next.a.limitedPct).toBeCloseTo(0.5);
+  expect(rows).toEqual(before);
+});
+
+it("과거 종료 기록의 정확히 2% 경계, 불완전일과 버전·비용 분리", () => {
+  const record = pair(0, -2, -1);
+  const days = dailyLossScenarios([record, { ...pair(0), version: "v2" },
+    { ...pair(0), costBps: 30, exclusion: "gap" }]);
+  expect(days).toHaveLength(3);
+  expect(days.find(d => d.key.endsWith("test/25"))).toMatchObject({
+    legacy: true, incomplete: false, a: { stoppedAt: now },
+  });
+  expect(days.find(d => d.costBps === 30)?.incomplete).toBe(true);
+});
+
+it("과거 기록과 C/D 누락분은 네 전략 공통 집계에서만 뺀다", () => {
+  const full = { ...pair(1), c: pair(1).a, d: pair(1).b };
+  const [result] = weeklyComparisons([pair(0), full, { ...full, fourExclusion: "gap" }]);
+  expect(result.a.wins).toBe(9);
+  expect(result.four).toMatchObject({ sessions: 1, excluded: 2, a: { wins: 3 }, d: { losses: 1 } });
+  expect(weeklyComparisons(week)[0].four).toBeUndefined();
+  expect(dailyLossScenarios([pair(1), full])[0].d).toBeUndefined();
 });

@@ -180,8 +180,8 @@
       "type": "security",
       "icon": "decision",
       "label": "보유 점검과 신규 매수 일정을 독립 확인",
-      "sublabel": "보유 가격 5분 · 현금이 있으면 보유 중에도 후보 10분",
-      "width": 271,
+      "sublabel": "보유 가격 5분 · 후보 10분 · A/B 일정 공유 후 둘 다 종료하면 C/D 일정",
+      "width": 352,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",
@@ -275,9 +275,9 @@
       "col": 0,
       "type": "backend",
       "icon": "active",
-      "label": "A/B 같은 후보에서 독립 매수",
-      "sublabel": "A 재진입 허용 · B 세션 중 손절 종목 제외 · 각자 현금 균등 배정",
-      "width": 323.2,
+      "label": "공통 후보에서 네 전략 독립 매수",
+      "sublabel": "A 재진입 · B 손절 재진입 금지 · C 종목당 30% · D는 C에서 1·2위 제외",
+      "width": 356.8,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",
@@ -292,7 +292,7 @@
       "type": "security",
       "icon": "decision",
       "label": "보유 현재가 일괄 조회",
-      "sublabel": "GET /api/v1/prices · A/B 합쳐 5분마다 1회",
+      "sublabel": "GET /api/v1/prices · 네 전략 합쳐 5분마다 1회",
       "width": 240,
       "sources": [
         {

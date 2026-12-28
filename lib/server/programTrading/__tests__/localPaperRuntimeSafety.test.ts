@@ -6,6 +6,7 @@ import { initialState, startSession } from "../engine";
 import { getLocalPaperRuntime } from "../localPaperRuntime";
 import { emptyPaperCandidates, fetchPaperCandidates, fetchPaperPrices } from "../tossPaper";
 
+vi.mock("@/lib/api/toss/candles", () => ({ fetchCandlesPage: vi.fn(async () => ({})) }));
 vi.mock("node:fs/promises", () => ({
   mkdir: vi.fn(), readdir: vi.fn(async () => []), readFile: vi.fn(),
   appendFile: vi.fn(), rename: vi.fn(), writeFile: vi.fn(),
@@ -413,7 +414,7 @@ it("일부 보유 시세가 누락되면 잔여 현금을 보존하고 시세 �
   const runtime = await getLocalPaperRuntime();
   await runtime.run("start");
   await vi.advanceTimersByTimeAsync(299_999);
-  expect(await runtime.snapshot()).toMatchObject({ cash: 1_102_000, missingPrice: true, dataGap: true });
+  expect(await runtime.snapshot()).toMatchObject({ cash: 1_102_000, missingPrice: true, dataGap: true, gaps: [{ reason: "prices", tickers: ["000660", "035720"] }] });
   expect(fetchPaperCandidates).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1_001);
   expect(fetchPaperCandidates).toHaveBeenCalledTimes(1);

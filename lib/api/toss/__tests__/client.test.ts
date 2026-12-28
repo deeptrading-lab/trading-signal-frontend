@@ -250,3 +250,17 @@ it("shares the paper dispatch interval across rankings and prices and drops a 42
   expect(get).toHaveBeenCalledTimes(4);
   expect(log).toHaveBeenCalledWith(expect.stringContaining('"group":"RANKING"'));
 });
+
+it("청산 후 분봉은 Retry-After가 끝난 다음 한 번만 재시도한다", async () => {
+  const { collectMinuteRanges } = await import("@/lib/server/programTrading/minuteRange");
+  vi.useFakeTimers();
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const get = vi.spyOn(getTossClient(), "get").mockResolvedValue(reply(429, { "retry-after": "12" }));
+  const ranges = collectMinuteRanges("005930", [{ start: 0, end: 60000 }]);
+  await vi.advanceTimersByTimeAsync(11999);
+  expect(get).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await ranges).toEqual([{ expected: 1, received: 0, failed: true }]);
+  expect(get).toHaveBeenCalledTimes(2);
+});

@@ -20,6 +20,11 @@ const shared = globalThis as typeof globalThis & {
 };
 const limit = shared.tossCandleRateLimit ??= createRateLimit();
 
+// 보조 수집은 공통 대기 시간이 끝난 뒤에만 짧은 실시간 요청 대기열에 들어간다.
+export function nextCandleSlotAt() {
+  return Math.max(limit.nextAt, limit.cooldownUntil);
+}
+
 export function resetCandleRateLimitForTest() {
   Object.assign(limit, createRateLimit());
 }

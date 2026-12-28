@@ -8,7 +8,7 @@ import { ProgramTradingInfo } from "@/components/programTrading/ProgramTradingIn
 import { useProgramTrading } from "@/hooks/programTrading/useProgramTrading";
 import { ProgramTradingComparison } from "./ProgramTradingComparison";
 import { COMPARISON_COPY as AB, PROGRAM_COPY as C, PROGRAM_MENU_COPY as M, PROGRAM_PAPER_COPY as P, PROGRAM_REVIEW_COPY as R } from "@/lib/copy/programTrading/programTrading";
-import type { Trade } from "@/lib/types/programTrading/programTrading";
+import { paperTracks, trackKeys, type TrackKey, type Trade } from "@/lib/types/programTrading/programTrading";
 import { cn } from "@/lib/utils/cn";
 import { PROGRAM_ASSETS_COPY as A } from "@/lib/copy/programTrading/assets";
 
@@ -36,13 +36,15 @@ function tradeTime(trade: Trade) {
 export function ProgramTradingPanel() {
   const [diagramOpen, setDiagramOpen] = useState(false);
   const { state, loading, pending, error, connected, canStart, send } = useProgramTrading();
-  const [showB, setShowB] = useState(false);
-  const selectedB = !!state?.comparison && showB;
-  const selected = selectedB ? state?.challenger : state;
+  const [choice, setChoice] = useState<TrackKey>("a");
+  const key = state?.comparison?.[choice] ? choice : "a";
+  const selected = key === "a" ? state : key === "b" ? state?.challenger : state?.[key];
   const positions = selected?.positions ?? [];
-  const finished = state?.lifecycle?.status === "completed" && (!state.challenger || state.challenger.lifecycle?.status === "completed");
-  const stopping = state?.lifecycle?.status === "stopping" || state?.challenger?.lifecycle?.status === "stopping";
-  const running = state?.running || state?.challenger?.running;
+  const tracks = state ? paperTracks(state) : [];
+  const finished = !!state && tracks.every(t => t.lifecycle?.status === "completed");
+  const stopping = tracks.some(t => t.lifecycle?.status === "stopping");
+  const running = tracks.some(t => t.running);
+  const killed = tracks.length > 0 && tracks.every(t => t.killed || t.lifecycle?.status === "completed");
   const before = selected?.lifecycle?.beforeBalance;
   const after = selected?.equity;
   const check = state?.marketCheck;
@@ -80,14 +82,14 @@ export function ProgramTradingPanel() {
     </header>
 
     {check && (blocked || check.status === "passed") && <p role="status" className="text-body-sm font-medium text-text-strong">{check.message}</p>}
-    {(state?.missingPrice || state?.challenger?.missingPrice) && <p role="alert" className="text-body-sm text-signal-down">{AB.gap}</p>}
+    {tracks.some(t => t.missingPrice) && <p role="alert" className="text-body-sm text-signal-down">{AB.gap}</p>}
     {state?.comparison && <>
       <ProgramTradingComparison comparison={state.comparison} />
       <div className="grid grid-cols-2 gap-sm" role="group" aria-label={AB.details}>
-        {[false, true].map(b => <button type="button" key={String(b)} aria-pressed={selectedB === b}
-          className={cn("min-h-hit-area-min rounded-lg border px-sm py-xs text-body-sm font-semibold", selectedB === b
+        {trackKeys.map(id => state.comparison?.[id] && <button type="button" key={id} aria-pressed={key === id}
+          className={cn("min-h-hit-area-min rounded-lg border px-sm py-xs text-body-sm font-semibold", key === id
             ? "border-primary bg-primary text-surface" : "border-border-line text-text-strong hover:bg-surface-muted")}
-          onClick={() => setShowB(b)}>{b ? AB.b : AB.a}</button>)}
+          onClick={() => setChoice(id)}>{AB[id]}</button>)}
       </div>
     </>}
     {state?.assetSyncStatus && <div className="flex flex-wrap items-center gap-sm" role={state.assetSyncStatus === "error" ? "alert" : "status"}>
@@ -119,7 +121,7 @@ export function ProgramTradingPanel() {
     <section className="space-y-sm" aria-labelledby="program-results">
       <div className="relative flex flex-wrap items-center justify-between gap-x-sm">
         <div className="flex min-w-0 items-center">
-          <h2 id="program-results" className="text-h2 font-bold text-text-strong">{state?.comparison && (selectedB ? "B · " : "A · ")}{M.results}</h2>
+          <h2 id="program-results" className="text-h2 font-bold text-text-strong">{state?.comparison && `${key.toUpperCase()} · `}{M.results}</h2>
           <ProgramTradingInfo label={M.results} description={`${M.targetPolicy}. ${P.limits}.`} />
         </div>
         <div className="flex items-center gap-sm">
@@ -143,10 +145,10 @@ export function ProgramTradingPanel() {
       </dl>
       <div className="flex flex-wrap items-center justify-between gap-sm">
         <p role="status" className={cn("inline-flex items-center gap-xs text-body-sm font-semibold", connected ? "text-primary" : "text-signal-down")}>
-          {loading ? C.loading : !connected ? M.stale : stopping ? M.stopping : finished ? M.finished : state?.killed ? C.killed : running ? (
+          {loading ? C.loading : !connected ? M.stale : stopping ? M.stopping : finished ? M.finished : killed ? C.killed : running ? (
             <>
               {check?.status === "checking" ? (state!.minute < 545 ? AB.checking : AB.checkingNow)
-                : state?.positions.length || state?.challenger?.positions.length ? M.running : M.candidateRetry}
+                : tracks.some(t => t.positions.length) ? M.running : M.candidateRetry}
               <RefreshCw className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
             </>
           ) : M.stopped}
@@ -158,7 +160,7 @@ export function ProgramTradingPanel() {
           </button>
         ) : <div className="flex w-full gap-sm sm:w-auto">
           <button type="button" className="button-primary program-trading-action min-w-0 flex-1 sm:flex-none"
-            disabled={!state || !connected || pending || !canStart || !!state.lastError || running || stopping || finished || state.killed}
+            disabled={!state || !connected || pending || !canStart || !!state.lastError || running || stopping || finished || killed}
             onClick={() => send("start")}>
             <Play className="h-4 w-4 shrink-0" aria-hidden="true" />{pending ? M.pending : P.start}
           </button>
@@ -169,7 +171,7 @@ export function ProgramTradingPanel() {
           </button>
         </div>}
       </div>
-      {finished && <p className="text-body-sm text-text-muted">{state?.lifecycle?.forcedAt || state?.challenger?.lifecycle?.forcedAt ? M.forcedSettlement : M.completedHint}</p>}
+      {finished && <p className="text-body-sm text-text-muted">{tracks.some(t => t.lifecycle?.forcedAt) ? M.forcedSettlement : M.completedHint}</p>}
       {error && <p role="alert" className="text-body-sm text-signal-down">{error}</p>}
       {!loading && connected && !canStart && !finished && !stopping && !blocked && !running && <p className="text-body-sm text-text-muted">{state?.startBlockReason ?? P.noCandidates}</p>}
     </section>
@@ -224,7 +226,7 @@ export function ProgramTradingPanel() {
             </tr>)}</tbody>
           </table>
         </div>}
-      <a href={selectedB ? "/api/program-trading/logs?track=b" : "/api/program-trading/logs"} target="_blank" rel="noreferrer" className="inline-flex min-h-hit-area-min items-center text-body-sm text-link">{M.downloadLogs}</a>
+      <a href={key === "a" ? "/api/program-trading/logs" : `/api/program-trading/logs?track=${key}`} target="_blank" rel="noreferrer" className="inline-flex min-h-hit-area-min items-center text-body-sm text-link">{M.downloadLogs}</a>
     </section>
     {diagramOpen && <ProgramTradingDiagramModal onClose={() => setDiagramOpen(false)} />}
   </div>;

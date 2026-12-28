@@ -6,14 +6,14 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createProgramTradingWorkflow } from './programTradingWorkflow';
 import { PAPER_MARKET_INTERVAL_MS } from '../lib/api/toss/paperMarketLimit';
-import { RULES } from '../lib/server/programTrading/engine';
+import { CAP_PERCENT, RULES } from '../lib/server/programTrading/engine';
 
 const exec = promisify(execFile);
 const workDir = '.archify/program-rules';
 const archify = join(process.env.ARCHIFY_HOME ?? join(homedir(), '.codex/skills/archify'), 'bin/archify.mjs');
 const views = ['summary', 'detail', 'buy', 'sell', 'settlement'] as const;
 const checking = process.argv.includes("--check");
-const values = { ...RULES, requestSeconds: PAPER_MARKET_INTERVAL_MS / 1_000 };
+const values = { ...RULES, capPercent: CAP_PERCENT, requestSeconds: PAPER_MARKET_INTERVAL_MS / 1_000 };
 
 async function checkBrowser(requestedView = 'summary') {
   if (process.platform === 'darwin' && process.env.CODEX_SANDBOX === 'seatbelt') {
@@ -49,7 +49,8 @@ async function main() {
 
   const sources = [
     "lib/server/programTrading/engine.ts", "lib/server/programTrading/comparison.ts", "lib/server/programTrading/localPaperRuntime.ts",
-    "lib/server/programTrading/entryConfirmation.ts", "lib/server/programTrading/tossPaper.ts", "lib/server/programTrading/journal.ts",
+    "lib/server/programTrading/dailyLoss.ts", "lib/server/programTrading/paperGaps.ts",
+    "lib/server/programTrading/exitExperiment.ts", "lib/server/programTrading/minuteRange.ts", "lib/server/programTrading/entryFlow.ts", "lib/server/programTrading/entryConfirmation.ts", "lib/server/programTrading/tossPaper.ts", "lib/server/programTrading/journal.ts",
     "lib/server/programTrading/assetsStore.ts", "lib/server/programTrading/accountIdentity.ts",
     "lib/auth/programBrowser.ts", "lib/auth/programBrowserResponse.ts",
     "lib/api/toss/paperMarketLimit.ts", "lib/api/toss/client.ts",

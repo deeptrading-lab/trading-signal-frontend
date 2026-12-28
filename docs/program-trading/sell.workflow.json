@@ -60,7 +60,7 @@
       "type": "security",
       "icon": "decision",
       "label": "보유 종목은 5분마다 현재가 확인",
-      "sublabel": "두 전략 보유 합집합 · 60초 이내 유효가만 사용",
+      "sublabel": "네 전략 보유 합집합 · 60초 이내 유효가만 사용",
       "width": 240,
       "sources": [
         {
@@ -76,8 +76,8 @@
       "type": "security",
       "icon": "decision",
       "label": "429·가격 누락",
-      "sublabel": "해당 종목 보유 · 시세 복구까지 A/B 매수 중단",
-      "width": 240,
+      "sublabel": "해당 종목 보유 · 해당 전략 매수 중단 · A/B 누락 시 공통 조회 보류",
+      "width": 337.59999999999997,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",

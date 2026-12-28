@@ -3,6 +3,10 @@ import type { PaperPrice } from "./tossPaper";
 import { ENTRY_RULES, isEntryConfirmed } from "./entryConfirmation";
 import { DEFAULT_PROGRAM_ASSETS } from "@/lib/validation/programTrading/assets";
 
+export const CAP_PERCENT = 30;
+export function allowedRank(rank?: number) {
+  return Number.isSafeInteger(rank) && rank! >= 3;
+}
 export const RULES_VERSION = "program-v10-breadth-reentry";
 export function usesEntryConfirmation(version: string | undefined) {
   return version === RULES_VERSION || version === "program-v9-rising-buy-pressure";
@@ -72,22 +76,25 @@ export function buyCandidates(state: TradingState, snapshot: CandidateSnapshot, 
   }
   delete state.entryBaseline;
   const excluded = new Set([...state.positions.map(position => position.ticker), ...(state.blockedTickers ?? [])]);
-  const rows = (snapshot.status === "ready" ? snapshot.rows : []).filter(candidate => {
+  const eligible = (snapshot.status === "ready" ? snapshot.rows : []).filter(candidate => {
     if (excluded.has(candidate.ticker) || !isEntryChangeAllowed(candidate.changePercent) || !isEntryConfirmed(candidate, now)) return false;
     excluded.add(candidate.ticker);
     return true;
   });
+  // D 제외분은 다른 종목에 재배분하지 않는다.
+  const rows = state.strategy === "D" ? eligible.filter(row => allowedRank(row.rank)) : eligible;
   state.candidates = { ...snapshot, rows, status: rows.length ? snapshot.status : snapshot.status === "ready" ? "empty" : snapshot.status };
   state.nextCandidateAt = now + RULES.candidateIntervalMs;
   if (!rows.length) return;
 
-  const budget = Math.floor(state.cash / rows.length);
+  const share = Math.floor(state.cash / eligible.length);
+  const budget = state.strategy ? Math.min(share, Math.floor(state.lifecycle.beforeBalance * CAP_PERCENT / 100)) : share;
   for (const candidate of rows) {
     const { ticker, name, price } = candidate;
     const quantity = Math.floor(budget / price);
     if (quantity < 1) continue;
     state.cash -= quantity * price;
-    state.positions.push({ ticker, name, quantity, entry: price, mark: price, enteredAt: now, lastFreshAt: candidate.entryConfirmation!.currentAt });
+    state.positions.push({ excursion: { high: price, low: price, samples: 0 }, ticker, name, quantity, entry: price, mark: price, enteredAt: now, lastFreshAt: candidate.entryConfirmation!.currentAt });
     state.trades.push({
       id: `${++state.tick}-${ticker}-buy`, ticker, name, side: "buy", minute: state.minute,
       quantity, price, fee: 0, net: null, reason: "volume-rank",
@@ -110,8 +117,17 @@ function sell(state: TradingState, position: Position, price: number, reason: Re
   state.trades.push({
     id: `${++state.tick}-${position.ticker}-sell`, ticker: position.ticker, name: position.name,
     side: "sell", minute: state.minute, quantity: position.quantity, price, fee, net, reason,
-    evidence: { candidateCheckedAt: state.candidates.checkedAt, rules: { ...RULES }, observedAt: now },
+    evidence: { excursion: position.excursion, entryAt: position.enteredAt, candidateCheckedAt: state.candidates.checkedAt, rules: { ...RULES }, observedAt: now },
   });
+}
+
+function recordPrice(position: Position, quote: PaperPrice) {
+  const range = position.excursion;
+  if (!range || quote.at <= (range.lastAt ?? position.enteredAt ?? 0)) return;
+  range.high = Math.max(range.high, quote.price);
+  range.low = Math.min(range.low, quote.price);
+  range.lastAt = quote.at;
+  range.samples++;
 }
 
 export function observePrices(state: TradingState, prices: Map<string, PaperPrice>, now: number) {
@@ -122,7 +138,10 @@ export function observePrices(state: TradingState, prices: Map<string, PaperPric
   });
   for (const position of state.positions) {
     const observation = prices.get(position.ticker);
-    if (observation && observation.at >= (position.lastFreshAt ?? 0)) position.mark = observation.price;
+    if (observation && observation.at >= (position.lastFreshAt ?? 0)) {
+      position.mark = observation.price;
+      recordPrice(position, observation);
+    }
   }
   updateEquity(state);
   state.missingPrice = !complete;
@@ -186,6 +205,7 @@ export function closeSession(state: TradingState, prices: Map<string, PaperPrice
     const observation = prices.get(position.ticker);
     const fresh = observation && observation.at >= (position.lastFreshAt ?? 0);
     if (!fresh) state.lifecycle!.forcedAt = new Date(now).toISOString();
+    if (fresh) recordPrice(position, observation);
     sell(state, position, fresh ? observation.price : position.mark, fresh ? (cause === "session-loss" ? "kill" : cause) : "last-mark", now);
   }
   updateEquity(state);

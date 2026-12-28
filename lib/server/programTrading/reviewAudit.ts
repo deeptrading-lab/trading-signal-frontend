@@ -1,9 +1,9 @@
 import { formatNumber } from "@/lib/utils/formatMoney";
 import type { PaperReviewAudit, PaperSessionReview, Trade, TradingLifecycle } from "@/lib/types/programTrading/programTrading";
-import { isVolumeBasketPolicy, RULES, usesEntryConfirmation } from "./engine";
+import { allowedRank, CAP_PERCENT, isVolumeBasketPolicy, RULES, usesEntryConfirmation } from "./engine";
 
 export type JournalEvent = {
-  track?: "A" | "B";
+  track?: "A" | "B" | "C" | "D";
   id: string;
   at: string;
   kind: "trade" | "session";
@@ -50,6 +50,12 @@ export function auditPaperSession(review: PaperSessionReview, events: JournalEve
       buys++;
       if (usesEntryConfirmation(event.rulesVersion) && (!trade.evidence?.candidate || !isEntryConfirmed(trade.evidence.candidate, trade.evidence.observedAt))) {
         mismatches.push(`${trade.id} 최근 가격 상승·추정 매수세 우위 근거 확인 필요`);
+      }
+      if ((event.track === "C" || event.track === "D") && gross > review.lifecycle.beforeBalance * CAP_PERCENT / 100) {
+        mismatches.push(`${trade.id} 종목별 매수 한도 초과`);
+      }
+      if (event.track === "D" && !allowedRank(trade.evidence?.candidate?.rank)) {
+        mismatches.push(`${trade.id} D 거래량 순위 제한 위반`);
       }
       if (event.track === "B" && stopped.has(trade.ticker)) {
         mismatches.push(`${trade.id} B 전략 손절 후 재진입 제한 위반`);

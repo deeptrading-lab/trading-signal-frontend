@@ -39,6 +39,7 @@ export function confirmEntry(candidate: ProgramCandidate, baseline: ProgramCandi
   if (!latest) return null;
   const strength = deriveTradeStrength(recent);
   const entryConfirmation: EntryConfirmation = {
+    ticks: recent.map(({ timestamp, price, volume }) => ({ at: Date.parse(timestamp), price, volume })),
     baselineAt, baselinePrice: baseline.price, currentAt: Date.parse(latest.timestamp), currentPrice: latest.price,
     buyVolume: strength.buyVolume, sellVolume: strength.sellVolume, sampleCount: strength.sampleCount,
     method: strength.method, isApproximation: strength.isApproximation,

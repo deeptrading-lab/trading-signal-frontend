@@ -268,8 +268,8 @@
       "type": "security",
       "icon": "decision",
       "label": "최근 체결의 추정 매수량이 매도량보다 큰가요?",
-      "sublabel": "GET /api/v1/trades · 최근 1분 내 최대 50건 · 틱룰 추정 · 방향 분류 10건 이상",
-      "width": 395.2,
+      "sublabel": "GET /api/v1/trades · 1분 최대 50건 · 틱룰 10건 이상 · 상승률 재검사",
+      "width": 352,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",
@@ -283,9 +283,9 @@
       "col": 1,
       "type": "security",
       "icon": "decision",
-      "label": "동률·매도 우위·표본 부족·조회 실패",
-      "sublabel": "제외 · 최신 체결가의 상승률 한도 재검사",
-      "width": 264.5,
+      "label": "체결 통신 단절·502·504",
+      "sublabel": "시간 여유 시 1회 재조회 · 실패·동률·매도 우위·표본 부족",
+      "width": 299.2,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",
@@ -299,9 +299,9 @@
       "col": 0,
       "type": "backend",
       "icon": "active",
-      "label": "거래량 내림차순 정렬",
-      "sublabel": "중복 제거 · 동률이면 종목코드 순",
-      "width": 240,
+      "label": "기존 거래량 후보 순위 유지",
+      "sublabel": "상승·체결 확인 전 순위 · 동률이면 종목코드 순",
+      "width": 241.6,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",
@@ -316,8 +316,8 @@
       "type": "security",
       "icon": "decision",
       "label": "전략별 보유 종목 제외",
-      "sublabel": "A 재진입 허용 · B는 이번 세션에서 손절한 종목도 제외",
-      "width": 270.4,
+      "sublabel": "A/C/D 재진입 허용 · B는 세션 중 손절 종목도 제외",
+      "width": 251.2,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",
@@ -347,9 +347,9 @@
       "col": 0,
       "type": "backend",
       "icon": "active",
-      "label": "남은 현금을 신규 후보 수로 균등 배정",
-      "sublabel": "매도 후 확정 현금 ÷ 신규 후보 수 · 예산 ÷ 확인된 최신 체결가",
-      "width": 318.4,
+      "label": "현금 ÷ 신규 후보 수 · C/D는 시작 자산 30% 상한",
+      "sublabel": "D는 배정 후 거래량 후보 1·2위와 순위 미상 제외 · 잔액 유지",
+      "width": 336,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",
@@ -364,8 +364,8 @@
       "type": "backend",
       "icon": "active",
       "label": "정수 주를 순위대로 가상 체결",
-      "sublabel": "1주 미만·절사 잔액은 현금 · 거래 비용 0 · 기존 매도 점검 시각 유지",
-      "width": 347.2,
+      "sublabel": "절사 잔액은 현금 · 비용 0 · 매수 후 직전 3·5·10분 흐름 별도 조회",
+      "width": 342.4,
       "sources": [
         {
           "path": "docs/program-trading/rules.template.html",

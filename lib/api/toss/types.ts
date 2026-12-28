@@ -34,7 +34,7 @@ export type TossPriceRow = {
 
 /** `GET /api/v1/candles` 캔들 1건. interval 은 "1m" | "1d" 뿐(주/월봉은 리샘플). */
 export type TossCandle = {
-  /** ISO 8601 (+09:00). 봉 시작 anchor. */
+  /** ISO 8601 (+09:00). 주식 1분봉은 봉 종료 시각, 일봉은 현지 자정. */
   timestamp?: string;
   openPrice?: string;
   highPrice?: string;

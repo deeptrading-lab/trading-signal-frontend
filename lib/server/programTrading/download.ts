@@ -10,11 +10,12 @@ export async function downloadProgramFile(request: NextRequest, kind: "logs" | "
   const ownerSub = await readProgramAccount(request);
   if (!ownerSub) return fail(428, A.login);
   try {
-    const challenger = request.nextUrl.searchParams.get("track") === "b";
-    const body = await (await getLocalPaperRuntime(ownerSub)).download(kind, challenger);
+    const key = request.nextUrl.searchParams.get("track");
+    const branch = key === "c" || key === "d" ? key : key === "b";
+    const body = await (await getLocalPaperRuntime(ownerSub)).download(kind, branch);
     return new NextResponse(body, { headers: {
       "Content-Type": kind === "logs" ? "application/x-ndjson; charset=utf-8" : "application/json; charset=utf-8",
-      "Content-Disposition": `attachment; filename="program-trading-${kind}${challenger ? "-b" : ""}.${kind === "logs" ? "jsonl" : "json"}"`,
+      "Content-Disposition": `attachment; filename="program-trading-${kind}${branch ? "-" + key : ""}.${kind === "logs" ? "jsonl" : "json"}"`,
       "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
     } });
   } catch (error) {

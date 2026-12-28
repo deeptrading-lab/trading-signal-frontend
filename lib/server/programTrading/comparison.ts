@@ -1,6 +1,8 @@
 import { addDaysToDash, isoToKstDate } from "@/lib/api/toss/kst";
 import { COMPARISON_COPY as C } from "@/lib/copy/programTrading/programTrading";
+import { exitModes, trackKeys, type ExitMode, type ExitStats } from "@/lib/types/programTrading/programTrading";
 import type { CandidateSnapshot, MarketCheck, PaperComparison, TrackResult, TradingState } from "@/lib/types/programTrading/programTrading";
+import { observations } from "./entryFlow";
 import { RULES, RULES_VERSION } from "./engine";
 
 export function assessMarket(snapshot: CandidateSnapshot, date: string, now: number): MarketCheck {
@@ -30,6 +32,7 @@ function result(state: TradingState): TrackResult {
   }
   const base = state.lifecycle!.beforeBalance;
   return {
+    exitExperiment: state.exitExperiment, observations: observations(state), gaps: state.gaps, liquidationPoints: state.liquidationPoints,
     returnPct: (state.equity - base) / base * 100,
     adjustedPct: (state.equity - costs - base) / base * 100,
     wins, draws, losses, cause: state.lifecycle?.stopCause, finishedAt: state.lifecycle?.finishedAt,
@@ -40,24 +43,29 @@ export function compareTracks(state: TradingState): PaperComparison | undefined 
   const b = state.challenger;
   if (!b || !state.lifecycle?.startedAt || !b.lifecycle || state.marketCheck?.status !== "passed") return;
   const tracks = [state, b];
+  const extra = state.c && state.d ? [state.c, state.d] : [];
   const exclusion = tracks.some(t => t.lifecycle?.forcedAt) ? "forced"
     : tracks.some(t => t.lifecycle?.stopCause === "manual") ? "manual"
     : tracks.some(t => t.dataGap) ? "gap"
     : tracks.every(t => t.lifecycle?.status === "completed" && !t.trades.length) ? "inactive" : undefined;
   return {
     version: state.policyVersion ?? RULES_VERSION, startedAt: state.lifecycle.startedAt,
+    c: state.c && result(state.c), d: state.d && result(state.d),
+    fourExclusion: extra.some(t => t.lifecycle?.forcedAt) ? "forced"
+      : extra.some(t => t.lifecycle?.stopCause === "manual") ? "manual"
+      : extra.some(t => t.dataGap) ? "gap" : undefined,
     costBps: RULES.comparisonCostBps, a: result(state), b: result(b), exclusion,
   };
 }
 
-type Track = "a" | "b";
+type Track = "a" | "b" | "c" | "d";
 
 function summarize(rows: PaperComparison[], key: Track) {
   let gross = 1, adjusted = 1, peak = 1, drawdown = 0, wins = 0, draws = 0, losses = 0;
   const days = new Map<string, number>();
   for (const row of rows) {
     const day = isoToKstDate(row.startedAt)!;
-    const t = row[key];
+    const t = row[key]!;
     gross *= 1 + t.returnPct / 100;
     const factor = 1 + t.adjustedPct / 100;
     adjusted *= factor;
@@ -100,8 +108,37 @@ export function recentComparison(records: PaperComparison[]) {
   return summarizePeriod(first + "/recent", matching.filter(row => isoToKstDate(row.startedAt)! >= first));
 }
 
+export function summarizeExits(rows: PaperComparison[], key: Track) {
+  const ready = rows.flatMap(row => {
+    const experiment = row[key]?.exitExperiment;
+    if (row.exclusion || (key === "c" || key === "d") && row.fourExclusion || experiment?.status !== "ready") return [];
+    return [experiment.results];
+  });
+  if (!ready.length) return;
+  const results = {} as Record<ExitMode, ExitStats>;
+  for (const mode of exitModes) {
+    let factor = 1, adjustedNet = 0, count = 0, wins = 0, skipped = 0;
+    for (const row of ready) {
+      const stats = row[mode];
+      factor *= 1 + stats.adjustedPct / 100;
+      adjustedNet += stats.adjustedNet;
+      count += stats.count;
+      wins += stats.wins;
+      skipped += stats.skipped;
+    }
+    results[mode] = { adjustedPct: (factor - 1) * 100, adjustedNet, count, wins, skipped };
+  }
+  return { sessions: ready.length, results };
+}
+
 function summarizePeriod(key: string, group: PaperComparison[]) {
   const valid = group.filter(row => !row.exclusion).sort((x, y) => Date.parse(x.startedAt) - Date.parse(y.startedAt));
+  const exitSummary = trackKeys.map(track => ({ track, ...summarizeExits(valid, track) }));
+  const common = valid.filter(r => r.c?.finishedAt && r.d?.finishedAt && !r.fourExclusion);
+  const four = common.length ? {
+    a: summarize(common, "a"), b: summarize(common, "b"), c: summarize(common, "c"), d: summarize(common, "d"),
+    sessions: common.length, excluded: group.length - common.length,
+  } : undefined;
   const a = summarize(valid, "a");
   const b = summarize(valid, "b");
   const leads = (x: typeof a, y: typeof b) => [...x.days].filter(([day, value]) => value > y.days.get(day)!).length;
@@ -124,6 +161,6 @@ function summarizePeriod(key: string, group: PaperComparison[]) {
     key, start: key.split("/")[0], version: group[0].version, costBps: group[0].costBps,
     days: a.days.size, excluded: group.length - valid.length, enough,
     a: { ...a, leads: leads(a, b) }, b: { ...b, leads: leads(b, a) },
-    sensitive, candidate: sensitive ? null : leader,
+    exitSummary, four, sensitive, candidate: sensitive ? null : leader,
   };
 }

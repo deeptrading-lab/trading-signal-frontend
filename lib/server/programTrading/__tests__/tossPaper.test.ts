@@ -187,3 +187,35 @@ it("당일이라도 60초 넘게 지연된 보유 가격은 청산에 사용하�
   vi.mocked(tossGet).mockResolvedValue([{ symbol: "005930", currency: "KRW", lastPrice: "10000", timestamp: "2026-11-09T09:03:59+09:00" }]);
   expect((await fetchPaperPrices(["005930"], signal)).size).toBe(0);
 });
+
+it("체결 한 종목이 멈춰도 공통 제한 전에 정상 후보와 누락 종목을 반환한다", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(liveTime));
+  const symbols = ["005930", "000660"];
+  vi.mocked(tossGet).mockResolvedValueOnce({ rankedAt: liveTime, rankings: symbols.map(s => row(s, 2_000_000, "0.01")) });
+  const baseline = await fetchPaperCandidates(signal);
+  vi.setSystemTime(new Date("2026-11-09T09:06:00+09:00"));
+  vi.mocked(tossGet).mockImplementation(async (path, params) => {
+    if (path === "/api/v1/rankings") return { rankedAt: new Date().toISOString(), rankings: symbols.map(s => row(s, 2_000_000, "0.02", "10100")) };
+    if (params?.symbol === "000660") return new Promise(() => {});
+    return Array.from({ length: 12 }, (_, i) => ({ price: String(10090 + i), volume: "100", timestamp: new Date(Date.now() - (12 - i) * 1000).toISOString() }));
+  });
+  const pending = fetchPaperCandidates(signal, baseline);
+  await vi.advanceTimersByTimeAsync(4_900);
+  expect(await pending).toMatchObject({ rows: [{ ticker: "005930" }],
+    gaps: [{ reason: "candidateTimeout", tickers: ["000660"] }], diagnostics: { tradeFailures: 1 } });
+});
+
+it.each([502, 429])("체결 조회 %i 응답에서 일시적 게이트웨이 오류만 한 번 복구한다", async status => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(liveTime));
+  vi.mocked(tossGet).mockResolvedValueOnce({ rankedAt: liveTime, rankings: [row("005930", 2_000_000, "0.01")] });
+  const baseline = await fetchPaperCandidates(signal);
+  vi.setSystemTime(new Date("2026-11-09T09:06:00+09:00"));
+  vi.mocked(tossGet).mockResolvedValueOnce({ rankedAt: new Date().toISOString(), rankings: [row("005930", 2_000_000, "0.02", "10100")] })
+    .mockRejectedValueOnce({ kind: "server", status, message: "failure" }).mockResolvedValue([]);
+  const result = await fetchPaperCandidates(signal, baseline);
+  expect(tossGet).toHaveBeenCalledTimes(status === 502 ? 4 : 3);
+  expect(result.diagnostics?.tradeFailures).toBe(status === 502 ? 0 : 1);
+  if (status === 429) expect(result.gaps).toMatchObject([{ reason: "trades", status, tickers: ["005930"] }]);
+});

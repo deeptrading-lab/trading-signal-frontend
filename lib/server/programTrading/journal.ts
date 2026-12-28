@@ -40,12 +40,12 @@ export async function openJournal(dir: string) {
     },
     async record(state: TradingState) {
       const mode = state.executionMode === "toss-paper" ? "toss-paper" : "simulation";
-      const track: JournalEvent["track"] = state.challenger ? "A" : state.blockedTickers && state.policyVersion === RULES_VERSION ? "B" : undefined;
+      const track: JournalEvent["track"] = state.strategy ?? (state.challenger ? "A" : state.blockedTickers && state.policyVersion === RULES_VERSION ? "B" : undefined);
       const base = { track, at: state.updatedAt, rulesVersion: state.policyVersion ?? events.at(-1)?.rulesVersion ?? "legacy-unknown", mode } as const;
       for (const trade of state.trades) await append({ ...base, id: `trade:${trade.id}`, kind: "trade", trade });
       if (state.lifecycle) await append({ ...base, id: `session:${state.lifecycle.startedAt}:${state.lifecycle.status}`, kind: "session", lifecycle: { ...state.lifecycle } });
     },
-    async report(state: TradingState, challengerAuditFailed = false) {
+    async report(state: TradingState, challengerAuditFailed = false, extraAuditFailed = false) {
       if (state.lifecycle?.status !== "completed") return;
       const lifecycle = state.lifecycle;
       const trades = events.flatMap(event => event.trade ? [event.trade] : []);
@@ -59,6 +59,7 @@ export async function openJournal(dir: string) {
       const audit = mode === "toss-paper" ? auditPaperSession(review, events, `${review.rulesVersion} · engine.ts / tossPaper.ts`) : undefined;
       const comparison = compareTracks(state);
       if (comparison && (audit?.issues.length || challengerAuditFailed)) comparison.exclusion = "audit";
+      if (comparison && extraAuditFailed) comparison.fourExclusion = "audit";
       const report = { ...review, audit, comparison, marketCheck: state.marketCheck };
       await writePaperReview(dir, report);
       await writeFile(`${dir}/review.md`, `# 자동매매 종료 복기\n\n${source} · 가상 체결.\n\n- 전 자산: ${lifecycle.beforeBalance}원\n- 후 자산: ${lifecycle.afterBalance}원\n${lifecycle.forcedAt ? "- 일부 잔량은 마지막 기록 가격으로 가상 정산했어요.\n" : ""}- 수익률: ${lifecycle.returnPct?.toFixed(3)}%\n- 목표: ${lifecycle.targetReturnPct}%\n- 판정: ${keep ? "목표 달성 · 규칙 유지 · 개선 제안 생략" : "목표 미달 · 검토 후보 생성"}\n- 원장: trades.jsonl 전체 (${trades.length}건)\n\n|거래|사유|비용 후 손익|\n|---|---|---|\n${exits.map(t => `|${t.id}|${t.reason}|${t.net}|`).join("\n")}\n\n${proposals.length ? `## 검토 가이드\n${proposals.map(p => `- ${p}`).join("\n")}\n\n규칙은 자동 변경하지 않음. 검토→수정→테스트→다이어그램 갱신 후 별도 적용.\n` : ""}`);

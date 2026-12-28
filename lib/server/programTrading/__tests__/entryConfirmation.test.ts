@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { ProgramCandidate } from "@/lib/types/programTrading/programTrading";
+import { measureFlow } from "../entryFlow";
 import { confirmEntry, isEntryConfirmed } from "../entryConfirmation";
 import { buyCandidates, initialState, startSession } from "../engine";
 
@@ -69,4 +70,24 @@ it("첫 조회는 비교용으로 보관하고 1분 후 재검토하며 확인�
 it("같은 초의 체결은 최신순 응답을 뒤집어 공급자 순서를 보존하고 종목 전체를 버리지 않는다", () => {
   const trades = Array.from({ length: 12 }, (_, i) => ({ price: 10890 + i, volume: 100, timestamp: new Date(now - 1000).toISOString() })).reverse();
   expect(confirmEntry(candidate, baseline, now - 80_000, trades, now)).toMatchObject({ price: 10901, entryConfirmation: { buyVolume: 1100, sellVolume: 0, sampleCount: 11 } });
+});
+
+it("매수 직전의 체결가·거래량·시간을 오름차순으로 남긴다", () => {
+  const ticks = confirmed().entryConfirmation?.ticks;
+  expect(ticks?.[0]).toEqual({ at: now - 12000, price: 10890, volume: 100 });
+  expect(ticks?.at(-1)?.price).toBe(10901);
+});
+
+it("매수 분봉을 제외하고 정해진 시각의 시가와 완성된 구간의 거래량만 사용한다", () => {
+  const candles = Array.from({ length: 11 }, (_, i) => ({
+    timestamp: new Date(now - (i - 1) * 60000).toISOString(), openPrice: "100", highPrice: i ? "110" : "999", volume: "5",
+  }));
+  expect(measureFlow(candles, now + 30000, 110)).toMatchObject({
+    change3: expect.closeTo(10), change5: expect.closeTo(10), change10: expect.closeTo(10), volume5: 25, fromHigh10: 0,
+  });
+  candles.splice(3, 1);
+  const result = measureFlow(candles, now, 110);
+  expect(result.change3).toBeUndefined();
+  expect(result.volume5).toBeUndefined();
+  expect(result.fromHigh10).toBeUndefined();
 });

@@ -1,3 +1,6 @@
+import { isApiError } from "@/lib/api/errors";
+import { paperGap } from "./paperGaps";
+import { BFF_TIMEOUT_SENTINEL, withTimeout } from "@/lib/server/bffUtils";
 import { isTossConfigured, pickTossArray, tossGet } from "@/lib/api/toss/client";
 import { isoToKstDate, isoToKstHm, kstWeekdayKo } from "@/lib/api/toss/kst";
 import { PAPER_MARKET_SOURCE } from "@/lib/api/toss/paperMarketLimit";
@@ -42,7 +45,26 @@ export function emptyPaperCandidates(now = Date.now(), status: CandidateSnapshot
   return { status, rows: [], checkedAt: new Date(now).toISOString(), expiresAt: new Date(now + RULES.candidateIntervalMs).toISOString() };
 }
 
+// 랭킹과 보유 시세는 공통 1분 슬롯을 사용한다. 체결 조회만 남은 시간 안에서 한 번 복구한다.
+async function readTrades(ticker: string, signal: AbortSignal, deadline: number) {
+  const request = () => {
+    signal.throwIfAborted();
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error(BFF_TIMEOUT_SENTINEL);
+    return withTimeout(tossGet<TossTrade[]>("/api/v1/trades",
+      { symbol: ticker, count: RULES.entryTradesCount }, PAPER_MARKET_SOURCE, signal), remaining);
+  };
+  try {
+    return await request();
+  } catch (error) {
+    if (!isApiError(error) || !(error.status === 502 || error.status === 504 ||
+      (error.kind === "network" && error.status == null)) || deadline - Date.now() < 1_000) throw error;
+    return request();
+  }
+}
+
 export async function fetchPaperCandidates(signal: AbortSignal, baseline?: CandidateSnapshot, held = new Set<string>(), checkMarket = false): Promise<CandidateSnapshot> {
+  const deadline = Date.now() + 4_800;
   const result = await tossGet<{ rankedAt?: string; rankings?: RankingRow[] }>("/api/v1/rankings", {
     type: "MARKET_TRADING_VOLUME", marketCountry: "KR", duration: "realtime", count: RULES.rankingCount,
   }, PAPER_MARKET_SOURCE, signal);
@@ -50,7 +72,9 @@ export async function fetchPaperCandidates(signal: AbortSignal, baseline?: Candi
   const snapshot = emptyPaperCandidates(now, "empty");
   const rankedAt = Date.parse(result?.rankedAt ?? "");
   const session = paperSession(now);
-  if (!Number.isFinite(rankedAt) || rankedAt < session.openAt || rankedAt > now || !Array.isArray(result?.rankings)) return snapshot;
+  if (!Number.isFinite(rankedAt) || rankedAt < session.openAt || rankedAt > now || !Array.isArray(result?.rankings) || !result.rankings.length) {
+    return { ...snapshot, gaps: [paperGap("ranking")] };
+  }
 
   const candidates: ProgramCandidate[] = [];
   // Count falling and flat stocks too, before the momentum and volume filters.
@@ -78,9 +102,9 @@ export async function fetchPaperCandidates(signal: AbortSignal, baseline?: Candi
   try {
     const symbols = checkMarket ? [...universe.keys()] : candidates.map(row => row.ticker);
     masters = await getTossStockMasters(symbols, PAPER_MARKET_SOURCE, signal);
-  } catch {
+  } catch (error) {
     // 기업 주식인지 확인할 수 없으면 추정으로 매수하지 않는다.
-    return emptyPaperCandidates(Date.now());
+    return { ...emptyPaperCandidates(), gaps: [paperGap("masters", error)] };
   }
   const isTradableStock = (ticker: string) => {
     const master = masters.get(ticker);
@@ -102,7 +126,7 @@ export async function fetchPaperCandidates(signal: AbortSignal, baseline?: Candi
   const selected: CandidateSnapshot = { ...snapshot, diagnostics, status: unique.size ? "ready" : "empty", rankedAt: result.rankedAt, rows: [...unique.values()] };
   if (Date.now() - rankedAt > RULES.entryRankingFreshnessMs) {
     logPaperMarket("candidate-ranking-stale", diagnostics);
-    return { ...emptyPaperCandidates(Date.now()), diagnostics };
+    return { ...emptyPaperCandidates(Date.now()), diagnostics, gaps: [paperGap("stale")] };
   }
   const baselineAt = Date.parse(baseline?.rankedAt ?? "");
   const age = Date.now() - baselineAt;
@@ -116,16 +140,19 @@ export async function fetchPaperCandidates(signal: AbortSignal, baseline?: Candi
     const prior = previous.get(candidate.ticker);
     if (!prior || candidate.price <= prior.price) return null;
     risingCandidates++;
-    const raw = await tossGet<TossTrade[]>("/api/v1/trades", { symbol: candidate.ticker, count: RULES.entryTradesCount }, PAPER_MARKET_SOURCE, signal);
+    // 한 종목의 지연으로 바깥 5초 제한에 걸려 다른 종목의 응답까지 폐기되는 것을 방지한다.
+    const raw = await readTrades(candidate.ticker, signal, deadline);
     signal.throwIfAborted();
     const confirmed = confirmEntry(candidate, prior, baselineAt, normalizeTrades(raw), Date.now());
     return confirmed && isEntryChangeAllowed(confirmed.changePercent) ? confirmed : null;
   }));
   signal.throwIfAborted();
   const rows = checks.flatMap(check => check.status === "fulfilled" && check.value ? [check.value] : []);
+  const gaps = checks.flatMap((check, i) => check.status === "rejected"
+    ? [paperGap("trades", check.reason, [selected.rows[i].ticker])] : []);
   const confirmationDiagnostics = { ...diagnostics, risingCandidates, confirmedCandidates: rows.length, tradeFailures: checks.filter(check => check.status === "rejected").length };
   logPaperMarket("candidate-confirmed", confirmationDiagnostics);
-  return { ...selected, diagnostics: confirmationDiagnostics, phase: "confirmed", rows, status: rows.length ? "ready" : "empty", checkedAt: new Date().toISOString() };
+  return { ...selected, gaps, diagnostics: confirmationDiagnostics, phase: "confirmed", rows, status: rows.length ? "ready" : "empty", checkedAt: new Date().toISOString() };
 }
 
 export async function fetchPaperPrices(tickers: string[], signal: AbortSignal): Promise<Map<string, PaperPrice>> {

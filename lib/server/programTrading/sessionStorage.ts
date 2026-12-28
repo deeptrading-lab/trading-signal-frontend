@@ -1,3 +1,4 @@
+import { dailyLossScenarios } from "./dailyLoss";
 import { readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -90,5 +91,5 @@ export async function loadPaperReviews(requestedId?: string, { includePerformanc
     return { id, finishedAt, returnPct, balanceChange: report.balanceChange };
   }))).filter((point): point is PaperPerformancePoint => point !== null)
     .sort((a, b) => Date.parse(a.finishedAt) - Date.parse(b.finishedAt)) : [];
-  return { sessions, selectedId: selected?.id, review, performance, weeks: weeklyComparisons(comparisons), recent: recentComparison(comparisons) };
+  return { sessions, selectedId: selected?.id, review, performance, daily: dailyLossScenarios(comparisons), weeks: weeklyComparisons(comparisons), recent: recentComparison(comparisons) };
 }
